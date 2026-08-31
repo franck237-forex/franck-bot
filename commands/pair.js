@@ -34,32 +34,22 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-// Wait until the socket reaches a usable connection state ('connecting' or
-// 'open'). For a fresh (unregistered) account, the socket stays in
-// 'connecting' while waiting for the user to pair.
-function waitForConnection(sock, timeoutMs = 25000) {
-  return new Promise((resolve, reject) => {
-    let timer;
-    const cleanup = () => {
-      clearTimeout(timer);
-      sock.ev.off('connection.update', onUpdate);
-    };
-    const onUpdate = ({ connection, lastDisconnect }) => {
-      if (connection === 'connecting' || connection === 'open') {
-        cleanup();
-        resolve();
-      } else if (connection === 'close') {
-        const code = lastDisconnect?.error?.output?.statusCode;
-        cleanup();
-        reject(new Error(`Connexion fermée (${code || lastDisconnect?.error || 'inconnu'})`));
-      }
-    };
-    timer = setTimeout(() => {
-      cleanup();
-      reject(new Error('Délai de connexion WhatsApp dépassé (réseau ?)'));
-    }, timeoutMs);
-    sock.ev.on('connection.update', onUpdate);
-  });
+// Request a pairing code with retries and backoff. Calling requestPairingCode
+// too early (before the socket connects) throws "Connection Closed", so we
+// simply retry instead of relying on fragile event-based waiting.
+async function requestCodeWithRetry(sock, number, attempts = 6, baseDelayMs = 3000) {
+  let lastErr = null;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    await sleep(baseDelayMs + attempt * 3000);
+    try {
+      const code = await sock.requestPairingCode(number);
+      if (code) return code;
+    } catch (e) {
+      lastErr = e;
+      console.error(`[pair] requestPairingCode attempt ${attempt + 1}/${attempts} failed:`, e.message || e);
+    }
+  }
+  throw lastErr || new Error('No pairing code');
 }
 
 function formatCode(code) {
@@ -135,22 +125,9 @@ async function pairCommand(sock, chatId, message, q) {
 
     let code;
     try {
-      // Wait for the socket to establish its connection before requesting a
-      // pairing code — calling requestPairingCode too early always fails.
-      await waitForConnection(tempSocket);
-      await sleep(2500);
-
-      let lastErr;
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        try {
-          code = await tempSocket.requestPairingCode(number);
-          if (code) break;
-        } catch (e) {
-          lastErr = e;
-          console.error(`[pair] requestPairingCode attempt ${attempt + 1} failed:`, e.message || e);
-          await sleep(1500);
-        }
-      }
+      // Retry with backoff until the socket is connected enough to request a
+      // pairing code. No fragile event-waiting needed.
+      code = await requestCodeWithRetry(tempSocket, number);
     } catch (e) {
       throw new Error(`Impossible de générer le code (${e.message || e}). Réessaie dans un instant.`);
     }
