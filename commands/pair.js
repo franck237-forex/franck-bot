@@ -26,6 +26,7 @@ const {
 
 const sessionManager = require('../lib/sessionManager');
 const isOwnerOrSudo = require('../lib/isOwner');
+const settings = require('../settings');
 
 const PAIR_TIMEOUT_MS = parseInt(process.env.PAIR_TIMEOUT_MS || '180000', 10); // 3 min
 
@@ -263,9 +264,30 @@ async function removeSessionCommand(sock, chatId, message, q) {
   await sock.sendMessage(chatId, { text: `🗑️ Session +${number} supprimée (dossier + processus).` }, { quoted: message });
 }
 
+async function removeAllSessionsCommand(sock, chatId, message, q) {
+  if (!(await isAllowed(message, sock, chatId))) {
+    return sock.sendMessage(chatId, { text: '🔒 Réservé au propriétaire.' }, { quoted: message });
+  }
+  const confirmWord = (q || '').trim().toLowerCase();
+  if (confirmWord !== 'confirmer') {
+    return sock.sendMessage(chatId, {
+      text: '⚠️ *Suppression de TOUTES les sessions*\n\nCette action va arrêter et supprimer **toutes** les sessions (processus + dossiers + credentials). Elle est irréversible.\n\nPour confirmer, tape :\n`.removesessions confirmer`',
+    }, { quoted: message });
+  }
+  const before = sessionManager.list();
+  if (before.length === 0) {
+    return sock.sendMessage(chatId, { text: 'Aucune session à supprimer.' }, { quoted: message });
+  }
+  sessionManager.removeAll();
+  await sock.sendMessage(chatId, {
+    text: `🧹 *${before.length} session(s) supprimée(s)*\n\nTous les processus ont été arrêtés et les dossiers sessions/<numero>/ ont été supprimés.\n\nLe bot principal (${settings.ownerNumber}) n'est pas affecté.`,
+  }, { quoted: message });
+}
+
 module.exports = {
   pairCommand,
   sessionsCommand,
   restartSessionCommand,
   removeSessionCommand,
+  removeAllSessionsCommand,
 };

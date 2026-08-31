@@ -135,7 +135,7 @@ const { rosedayCommand } = require('./commands/roseday');
 const imagineCommand = require('./commands/imagine');
 const videoCommand = require('./commands/video');
 const sudoCommand = require('./commands/sudo');
-const { pairCommand, sessionsCommand, restartSessionCommand, removeSessionCommand } = require('./commands/pair');
+const { pairCommand, sessionsCommand, restartSessionCommand, removeSessionCommand, removeAllSessionsCommand } = require('./commands/pair');
 const { miscCommand, handleHeart } = require('./commands/misc');
 const { animeCommand } = require('./commands/anime');
 const { piesCommand, piesAlias } = require('./commands/pies');
@@ -359,7 +359,7 @@ async function handleMessages(sock, messageUpdate, printLog) {
         const isAdminCommand = adminCommands.some(cmd => userMessage.startsWith(cmd));
 
         // List of owner commands
-        const ownerCommands = ['.mode', '.autostatus', '.antidelete', '.cleartmp', '.setpp', '.clearsession', '.areact', '.autoreact', '.autotyping', '.autoread', '.pmblocker', '.pair', '.sessions', '.restartsession', '.removesession'];
+        const ownerCommands = ['.mode', '.autostatus', '.antidelete', '.cleartmp', '.setpp', '.clearsession', '.areact', '.autoreact', '.autotyping', '.autoread', '.pmblocker', '.pair', '.sessions', '.restartsession', '.removesession', '.removesessions'];
         const isOwnerCommand = ownerCommands.some(cmd => userMessage.startsWith(cmd));
 
         let isSenderAdmin = false;
@@ -982,6 +982,9 @@ async function handleMessages(sock, messageUpdate, printLog) {
                 break;
             case userMessage.startsWith('.removesession'):
                 await removeSessionCommand(sock, chatId, message, userMessage.slice('.removesession'.length).trim());
+                break;
+            case userMessage.startsWith('.removesessions'):
+                await removeAllSessionsCommand(sock, chatId, message, userMessage.slice('.removesessions'.length).trim());
                 break;
             case userMessage === '.goodnight' || userMessage === '.lovenight' || userMessage === '.gn':
                 await goodnightCommand(sock, chatId, message);
