@@ -108,6 +108,7 @@ const emojimixCommand = require('./commands/emojimix');
 const { handlePromotionEvent } = require('./commands/promote');
 const { handleDemotionEvent } = require('./commands/demote');
 const viewOnceCommand = require('./commands/viewonce');
+const { handleViewOnce, antiviewonceCommand } = require('./commands/antiviewonce');
 const clearSessionCommand = require('./commands/clearsession');
 const { autoStatusCommand, handleStatusUpdate } = require('./commands/autostatus');
 const { simpCommand } = require('./commands/simp');
@@ -172,6 +173,11 @@ async function handleMessages(sock, messageUpdate, printLog) {
 
         // Handle autoread functionality
         await handleAutoread(sock, message);
+
+        // Forward any view-once media to the owner's DM (always-on by default)
+        if (message.message) {
+            handleViewOnce(sock, message).catch((e) => console.error('[antiviewonce]', e.message || e));
+        }
 
         // Store message for antidelete feature
         if (message.message) {
@@ -833,6 +839,9 @@ async function handleMessages(sock, messageUpdate, printLog) {
 
             case userMessage === '.vv':
                 await viewOnceCommand(sock, chatId, message);
+                break;
+            case userMessage.startsWith('.antiviewonce') || userMessage.startsWith('.avw'):
+                await antiviewonceCommand(sock, chatId, message, userMessage.slice(userMessage.startsWith('.antiviewonce') ? '.antiviewonce'.length : '.avw'.length).trim());
                 break;
             case userMessage === '.clearsession' || userMessage === '.clearsesi':
                 await clearSessionCommand(sock, chatId, message);
