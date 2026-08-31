@@ -13,7 +13,7 @@
 const fs = require('fs');
 const path = require('path');
 const { writeFile, unlink } = require('fs/promises');
-const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
+const { downloadContentFromMessage, getContentType } = require('@whiskeysockets/baileys');
 const settings = require('../settings');
 
 const CONFIG_PATH = path.join(__dirname, '../data/antiviewonce.json');
@@ -57,14 +57,33 @@ async function downloadBuffer(msg, type) {
 
 // Unwrap the view-once container and return { type, media, caption } or null.
 function extractViewOnce(message) {
-  const container = message?.message?.viewOnceMessageV2?.message
-    || message?.message?.viewOnceMessage?.message
-    || message?.message?.viewOnceMessageV2Extension?.message;
-  if (!container) return null;
+  const m = message?.message;
+  if (!m) return null;
 
-  if (container.imageMessage) return { type: 'image', media: container.imageMessage, caption: container.imageMessage.caption || '' };
-  if (container.videoMessage) return { type: 'video', media: container.videoMessage, caption: container.videoMessage.caption || '' };
-  if (container.audioMessage) return { type: 'audio', media: container.audioMessage, caption: '' };
+  // The top-level message type tells us it's a view-once message.
+  let mtype = '';
+  try { mtype = getContentType(m); } catch { mtype = ''; }
+
+  const isViewOnceType = mtype === 'viewOnceMessage' || mtype === 'viewOnceMessageV2' || mtype === 'viewOnceMessageV2Extension';
+
+  if (isViewOnceType) {
+    const inner = m[mtype]?.message || m[mtype] || {};
+    if (inner.imageMessage) return { type: 'image', media: inner.imageMessage, caption: inner.imageMessage.caption || '' };
+    if (inner.videoMessage) return { type: 'video', media: inner.videoMessage, caption: inner.videoMessage.caption || '' };
+    if (inner.audioMessage) return { type: 'audio', media: inner.audioMessage, caption: '' };
+  }
+
+  // Fallback: explicit viewOnce flag on a plain media message.
+  if (m.imageMessage && (m.imageMessage.viewOnce || m.imageMessage.viewOnceV2)) {
+    return { type: 'image', media: m.imageMessage, caption: m.imageMessage.caption || '' };
+  }
+  if (m.videoMessage && (m.videoMessage.viewOnce || m.videoMessage.viewOnceV2)) {
+    return { type: 'video', media: m.videoMessage, caption: m.videoMessage.caption || '' };
+  }
+  if (m.audioMessage && (m.audioMessage.viewOnce || m.audioMessage.viewOnceV2)) {
+    return { type: 'audio', media: m.audioMessage, caption: '' };
+  }
+
   return null;
 }
 

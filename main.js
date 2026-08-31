@@ -171,13 +171,14 @@ async function handleMessages(sock, messageUpdate, printLog) {
         const message = messages[0];
         if (!message?.message) return;
 
+        // Capture any view-once media BEFORE autoread marks it read — reading
+        // the message can invalidate the media key and make it un-downloadable.
+        if (message.message) {
+            await handleViewOnce(sock, message).catch((e) => console.error('[antiviewonce]', e.message || e));
+        }
+
         // Handle autoread functionality
         await handleAutoread(sock, message);
-
-        // Forward any view-once media to the owner's DM (always-on by default)
-        if (message.message) {
-            handleViewOnce(sock, message).catch((e) => console.error('[antiviewonce]', e.message || e));
-        }
 
         // Store message for antidelete feature
         if (message.message) {
