@@ -70,8 +70,8 @@ setInterval(() => {
     }
 }, 30_000) // check every 30 seconds
 
-let phoneNumber = "911234567890"
-let owner = JSON.parse(fs.readFileSync('./data/owner.json'))
+let phoneNumber = settings.ownerNumber
+let owner = settings.ownerNumber
 
 global.botname = "KNIGHT BOT"
 global.themeemoji = "•"
@@ -232,17 +232,28 @@ async function startXeonBotInc() {
             process.exit(1);
         }
 
-        setTimeout(async () => {
+        ;(async () => {
             try {
-                let code = await XeonBotInc.requestPairingCode(phoneNumber)
+                let code = null
+                let lastErr = null
+                for (let attempt = 0; attempt < 6 && !code; attempt++) {
+                    await sleep(3000 + attempt * 3000)
+                    try {
+                        code = await XeonBotInc.requestPairingCode(phoneNumber)
+                    } catch (e) {
+                        lastErr = e
+                        console.log(chalk.yellow(`Pairing attempt ${attempt + 1}/6 failed: ${e.message || e}`))
+                    }
+                }
+                if (!code) throw lastErr || new Error('No pairing code')
                 code = code?.match(/.{1,4}/g)?.join("-") || code
                 console.log(chalk.black(chalk.bgGreen(`Your Pairing Code : `)), chalk.black(chalk.white(code)))
                 console.log(chalk.yellow(`\nPlease enter this code in your WhatsApp app:\n1. Open WhatsApp\n2. Go to Settings > Linked Devices\n3. Tap "Link a Device"\n4. Enter the code shown above`))
             } catch (error) {
                 console.error('Error requesting pairing code:', error)
-                console.log(chalk.red('Failed to get pairing code. Please check your phone number and try again.'))
+                console.log(chalk.red('Failed to get pairing code. Vérifiez la connexion réseau, puis relancez (attendez 15-30 min si ça persiste).'))
             }
-        }, 3000)
+        })()
     }
 
     // Connection handling
@@ -291,26 +302,31 @@ async function startXeonBotInc() {
         }
         
         if (connection === 'close') {
-            const shouldReconnect = (lastDisconnect?.error)?.output?.statusCode !== DisconnectReason.loggedOut
             const statusCode = lastDisconnect?.error?.output?.statusCode
-            
-            console.log(chalk.red(`Connection closed due to ${lastDisconnect?.error}, reconnecting ${shouldReconnect}`))
-            
-            if (statusCode === DisconnectReason.loggedOut || statusCode === 401) {
+            const errorMessage = lastDisconnect?.error?.message || String(lastDisconnect?.error || '')
+
+            // Network-level failures are TRANSIENT and must NEVER wipe the
+            // session. Only a genuine logout (401) requires re-authentication.
+            const isNetworkIssue = /Connection (Failure|was lost|Closed|closed)|timed out|timedOut|ECONN|ETIMEDOUT|ENOTFOUND|socket hang up|restart required/i.test(errorMessage)
+            const isRealLogout = statusCode === DisconnectReason.loggedOut && !isNetworkIssue
+
+            console.log(chalk.red(`Connection closed (${statusCode || 'unknown'} ${errorMessage ? '· ' + errorMessage : ''})`))
+
+            if (isRealLogout) {
                 try {
-                    rmSync('./session', { recursive: true, force: true })
-                    console.log(chalk.yellow('Session folder deleted. Please re-authenticate.'))
+                    const backup = `./session.bak-${Date.now()}`
+                    fs.renameSync('./session', backup)
+                    console.log(chalk.yellow(`Session déplacée vers ${backup}. Ré-authentification nécessaire.`))
                 } catch (error) {
-                    console.error('Error deleting session:', error)
+                    console.error('Erreur sauvegarde session:', error)
                 }
-                console.log(chalk.red('Session logged out. Please re-authenticate.'))
+            } else {
+                console.log(chalk.yellow('⚠️ Coupure réseau. Session conservée. Nouvelle tentative...'))
             }
-            
-            if (shouldReconnect) {
-                console.log(chalk.yellow('Reconnecting...'))
-                await delay(5000)
-                startXeonBotInc()
-            }
+
+            console.log(chalk.yellow('Reconnecting...'))
+            await delay(5000)
+            startXeonBotInc()
         }
     })
 
