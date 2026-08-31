@@ -1,92 +1,220 @@
-const axios = require('axios');
-const { sleep } = require('../lib/myfunc');
+'use strict';
 
-async function pairCommand(sock, chatId, message, q) {
-    try {
-        if (!q) {
-            return await sock.sendMessage(chatId, {
-                text: "Please provide valid WhatsApp number\nExample: .pair 91702395XXXX",
-                contextInfo: {
-                    forwardingScore: 1,
-                    isForwarded: true,}
-            });
-        }
+/**
+ * .pair — add a new user bot with its own session folder (multi-session).
+ *
+ * The owner (or a sudo) runs `.pair <numero>` from the MAIN bot. A fresh
+ * Baileys auth state is created in ./sessions/<numero>/ and a pairing code is
+ * generated locally (no external API). Once the user links the code in their
+ * WhatsApp app, the bot auto-spawns a child process for that number.
+ *
+ * Related owner commands (see main.js):
+ *   .sessions         — list all sessions
+ *   .restartsession N — restart a session
+ *   .removesession N  — stop + delete a session
+ */
 
-        const numbers = q.split(',')
-            .map((v) => v.replace(/[^0-9]/g, ''))
-            .filter((v) => v.length > 5 && v.length < 20);
+const pino = require('pino');
+const NodeCache = require('node-cache');
+const {
+  default: makeWASocket,
+  useMultiFileAuthState,
+  fetchLatestBaileysVersion,
+  makeCacheableSignalKeyStore,
+  DisconnectReason,
+} = require('@whiskeysockets/baileys');
 
-        if (numbers.length === 0) {
-            return await sock.sendMessage(chatId, {
-                text: "Invalid number❌️ Please use the correct format!",
-                contextInfo: {
-                    forwardingScore: 1,
-                    isForwarded: true,}
-            });
-        }
+const sessionManager = require('../lib/sessionManager');
+const isOwnerOrSudo = require('../lib/isOwner');
 
-        for (const number of numbers) {
-            const whatsappID = number + '@s.whatsapp.net';
-            const result = await sock.onWhatsApp(whatsappID);
+const PAIR_TIMEOUT_MS = parseInt(process.env.PAIR_TIMEOUT_MS || '180000', 10); // 3 min
 
-            if (!result[0]?.exists) {
-                return await sock.sendMessage(chatId, {
-                    text: `That number is not registered on WhatsApp❗️`,
-                    contextInfo: {
-                        forwardingScore: 1,
-                        isForwarded: true,}
-                });
-            }
-
-            await sock.sendMessage(chatId, {
-                text: "Wait a moment for the code",
-                contextInfo: {
-                    forwardingScore: 1,
-                    isForwarded: true,}
-            });
-
-            try {
-                const response = await axios.get(`https://knight-bot-paircode.onrender.com/code?number=${number}`);
-                
-                if (response.data && response.data.code) {
-                    const code = response.data.code;
-                    if (code === "Service Unavailable") {
-                        throw new Error('Service Unavailable');
-                    }
-                    
-                    await sleep(5000);
-                    await sock.sendMessage(chatId, {
-                        text: `Your pairing code: ${code}`,
-                        contextInfo: {
-                            forwardingScore: 1,
-                            isForwarded: true,}
-                    });
-                } else {
-                    throw new Error('Invalid response from server');
-                }
-            } catch (apiError) {
-                console.error('API Error:', apiError);
-                const errorMessage = apiError.message === 'Service Unavailable' 
-                    ? "Service is currently unavailable. Please try again later."
-                    : "Failed to generate pairing code. Please try again later.";
-                
-                await sock.sendMessage(chatId, {
-                    text: errorMessage,
-                    contextInfo: {
-                        forwardingScore: 1,
-                        isForwarded: true,}
-                });
-            }
-        }
-    } catch (error) {
-        console.error(error);
-        await sock.sendMessage(chatId, {
-            text: "An error occurred. Please try again later.",
-            contextInfo: {
-                forwardingScore: 1,
-                isForwarded: true,}
-        });
-    }
+function formatCode(code) {
+  const clean = String(code || '').replace(/[^0-9a-zA-Z]/g, '');
+  return clean.replace(/(.{4})/g, '$1-').trim().replace(/-$/, '');
 }
 
-module.exports = pairCommand; 
+async function isAllowed(message, sock, chatId) {
+  if (message.key.fromMe) return true;
+  const senderId = message.key.participant || message.key.remoteJid;
+  return isOwnerOrSudo(senderId, sock, chatId);
+}
+
+async function pairCommand(sock, chatId, message, q) {
+  if (!(await isAllowed(message, sock, chatId))) {
+    return sock.sendMessage(chatId, { text: '🔒 Cette commande est réservée au propriétaire ou aux sudo.' }, { quoted: message });
+  }
+
+  const number = (q || '').replace(/[^0-9]/g, '');
+  if (!number || number.length < 7 || number.length > 15) {
+    return sock.sendMessage(chatId, {
+      text: '📲 *Usage :* .pair <numéro international>\n\nExemple : .pair 2376XXXXXXX\n\nColle le numéro SANS le « + » ni espaces.',
+    }, { quoted: message });
+  }
+
+  // Capacity check
+  const cap = sessionManager.capacity();
+  if (!sessionManager.canAdd()) {
+    return sock.sendMessage(chatId, { text: `⚠️ Limite atteinte : ${cap.running}/${cap.max} sessions actives.` }, { quoted: message });
+  }
+
+  // Already running?
+  if (sessionManager.isRunning(number)) {
+    return sock.sendMessage(chatId, {
+      text: `✅ La session +${number} est déjà *active*.\n\nUtilise *.restartsession ${number}* pour la relancer, ou *.sessions* pour la liste.`,
+    }, { quoted: message });
+  }
+
+  // Number must exist on WhatsApp
+  let registered = false;
+  try {
+    const [res] = await sock.onWhatsApp(`${number}@s.whatsapp.net`);
+    registered = !!(res && res.exists);
+  } catch {}
+
+  if (!registered) {
+    return sock.sendMessage(chatId, { text: `❌ Le numéro +${number} n'est pas enregistré sur WhatsApp.` }, { quoted: message });
+  }
+
+  await sock.sendMessage(chatId, { text: `⏳ Génération du code de couplage pour +${number}…` }, { quoted: message });
+
+  // Register the session slot first
+  sessionManager.add(number, { active: true, status: 'pairing' });
+
+  let tempSocket = null;
+  try {
+    const { state, saveCreds } = await useMultiFileAuthState(sessionManager.sessionDir(number));
+    const { version } = await fetchLatestBaileysVersion();
+
+    tempSocket = makeWASocket({
+      version,
+      logger: pino({ level: 'silent' }),
+      printQRInTerminal: false,
+      browser: ['Ubuntu', 'Chrome', '20.0.04'],
+      auth: {
+        creds: state.creds,
+        keys: makeCacheableSignalKeyStore(state.keys, pino({ level: 'fatal' }).child({ level: 'fatal' })),
+      },
+      msgRetryCounterCache: new NodeCache(),
+      markOnlineOnConnect: false,
+      syncFullHistory: false,
+    });
+
+    let code;
+    try {
+      code = await tempSocket.requestPairingCode(number);
+    } catch (e) {
+      throw new Error(`Impossible de générer le code (${e.message || e}). Réessaie dans un instant.`);
+    }
+
+    const pretty = formatCode(code);
+    await sock.sendMessage(chatId, {
+      text: `🔑 *Code de couplage* pour +${number}\n\n\`\`\`${pretty}\`\`\`\n\n1️⃣ Ouvre WhatsApp sur le téléphone de ce numéro\n2️⃣ Réglages → Appareils connectés → *Connecter un appareil*\n3️⃣ Saisis le code ci-dessus\n\n⏱️ Le code expire dans 3 minutes.`,
+    }, { quoted: message });
+
+    // Wait until the account registers (creds.registered becomes true) or times out / logs out.
+    const outcome = await new Promise((resolve) => {
+      let settled = false;
+      const finish = (r) => { if (!settled) { settled = true; clearTimeout(timer); resolve(r); } };
+      const timer = setTimeout(() => finish({ ok: false, reason: 'timeout' }), PAIR_TIMEOUT_MS);
+
+      tempSocket.ev.on('creds.update', () => {
+        try { saveCreds(); } catch {}
+        const isReg = state.creds && state.creds.registered;
+        const sockReg = tempSocket.authState && tempSocket.authState.creds && tempSocket.authState.creds.registered;
+        if (isReg || sockReg) {
+          finish({ ok: true });
+        }
+      });
+
+      tempSocket.ev.on('connection.update', (u) => {
+        const statusCode = u.lastDisconnect?.error?.output?.statusCode;
+        if (u.connection === 'close' && (statusCode === DisconnectReason.loggedOut || statusCode === 401)) {
+          finish({ ok: false, reason: 'loggedOut' });
+        }
+      });
+    });
+
+    try { tempSocket.end(new Error('pairing done')); } catch {}
+
+    if (outcome.ok) {
+      sessionManager.update(number, { status: 'ready', active: true });
+      try {
+        const spawnRes = sessionManager.spawn(number);
+        if (spawnRes.spawned) {
+          await sock.sendMessage(chatId, {
+            text: `🎉 *Bot connecté !*\n\n+${number} est maintenant actif avec sa propre session.\n\n• Session : sessions/${number}/\n• PID : ${spawnRes.pid}\n\nIl recevra un message de confirmation automatiquement.`,
+          }, { quoted: message });
+        } else {
+          await sock.sendMessage(chatId, { text: `✅ Session +${number} prête (déjà en cours).` }, { quoted: message });
+        }
+      } catch (e) {
+        await sock.sendMessage(chatId, { text: `⚠️ Compte lié, mais le lancement a échoué : ${e.message}. Fais *.restartsession ${number}*.` }, { quoted: message });
+      }
+    } else if (outcome.reason === 'timeout') {
+      sessionManager.update(number, { status: 'timeout', active: false });
+      await sock.sendMessage(chatId, { text: `⌛ Code expiré pour +${number}. Relance *.pair ${number}* pour obtenir un nouveau code.` }, { quoted: message });
+    } else {
+      sessionManager.update(number, { status: 'failed', active: false });
+      await sock.sendMessage(chatId, { text: `❌ Couplage annulé pour +${number}. Relance *.pair ${number}*.` }, { quoted: message });
+    }
+  } catch (e) {
+    sessionManager.update(number, { status: 'error', active: false, error: String(e.message || e) });
+    try { if (tempSocket) tempSocket.end(new Error('error')); } catch {}
+    await sock.sendMessage(chatId, { text: `❌ *Erreur :* ${e.message || e}` }, { quoted: message });
+  }
+}
+
+async function sessionsCommand(sock, chatId, message) {
+  if (!(await isAllowed(message, sock, chatId))) {
+    return sock.sendMessage(chatId, { text: '🔒 Réservé au propriétaire.' }, { quoted: message });
+  }
+  const sessions = sessionManager.list();
+  const cap = sessionManager.capacity();
+  if (sessions.length === 0) {
+    return sock.sendMessage(chatId, { text: `Aucune session enregistrée.\n\nUtilise *.pair <numero>* pour en ajouter une.\nCapacité : ${cap.running}/${cap.max}` }, { quoted: message });
+  }
+  const lines = sessions.map((s) => {
+    const state = s.running ? '🟢 actif' : (s.status === 'pairing' ? '🟡 pairing' : '🔴 arrêté');
+    return `• +${s.number} — ${state}${s.pid ? ` (pid ${s.pid})` : ''}`;
+  });
+  await sock.sendMessage(chatId, {
+    text: `📦 *Sessions (${cap.running}/${cap.max} actives)*\n\n${lines.join('\n')}\n\n*.restartsession N* | *.removesession N*`,
+  }, { quoted: message });
+}
+
+async function restartSessionCommand(sock, chatId, message, q) {
+  if (!(await isAllowed(message, sock, chatId))) {
+    return sock.sendMessage(chatId, { text: '🔒 Réservé au propriétaire.' }, { quoted: message });
+  }
+  const number = (q || '').replace(/[^0-9]/g, '');
+  if (!number) return sock.sendMessage(chatId, { text: '📲 Usage : .restartsession <numero>' }, { quoted: message });
+  sessionManager.stop(number);
+  sessionManager.update(number, { active: true });
+  try {
+    const res = sessionManager.spawn(number);
+    await sock.sendMessage(chatId, { text: `🔄 Session +${number} relancée (pid ${res.pid}).` }, { quoted: message });
+  } catch (e) {
+    await sock.sendMessage(chatId, { text: `❌ ${e.message}` }, { quoted: message });
+  }
+}
+
+async function removeSessionCommand(sock, chatId, message, q) {
+  if (!(await isAllowed(message, sock, chatId))) {
+    return sock.sendMessage(chatId, { text: '🔒 Réservé au propriétaire.' }, { quoted: message });
+  }
+  const number = (q || '').replace(/[^0-9]/g, '');
+  if (!number) return sock.sendMessage(chatId, { text: '📲 Usage : .removesession <numero>' }, { quoted: message });
+  if (!sessionManager.exists(number)) {
+    return sock.sendMessage(chatId, { text: `Aucune session +${number}.` }, { quoted: message });
+  }
+  sessionManager.remove(number);
+  await sock.sendMessage(chatId, { text: `🗑️ Session +${number} supprimée (dossier + processus).` }, { quoted: message });
+}
+
+module.exports = {
+  pairCommand,
+  sessionsCommand,
+  restartSessionCommand,
+  removeSessionCommand,
+};

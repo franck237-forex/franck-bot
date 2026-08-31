@@ -4,6 +4,17 @@ const { tmpdir } = require('os');
 const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
 const { writeFile } = require('fs/promises');
 
+// Safe media download: skip when the message has no media key
+// (e.g. view-once placeholders or the bot's own echoed messages).
+async function safeDownload(msg, type) {
+    try {
+        if (!msg || !msg.mediaKey) return null;
+        return await downloadContentFromMessage(msg, type);
+    } catch {
+        return null;
+    }
+}
+
 const messageStore = new Map();
 const CONFIG_PATH = path.join(__dirname, '../data/antidelete.json');
 const TEMP_MEDIA_DIR = path.join(__dirname, '../tmp');
@@ -126,17 +137,21 @@ async function storeMessage(sock, message) {
             if (viewOnceContainer.imageMessage) {
                 mediaType = 'image';
                 content = viewOnceContainer.imageMessage.caption || '';
-                const buffer = await downloadContentFromMessage(viewOnceContainer.imageMessage, 'image');
-                mediaPath = path.join(TEMP_MEDIA_DIR, `${messageId}.jpg`);
-                await writeFile(mediaPath, buffer);
-                isViewOnce = true;
+                const buffer = await safeDownload(viewOnceContainer.imageMessage, 'image');
+                if (buffer) {
+                    mediaPath = path.join(TEMP_MEDIA_DIR, `${messageId}.jpg`);
+                    await writeFile(mediaPath, buffer);
+                    isViewOnce = true;
+                }
             } else if (viewOnceContainer.videoMessage) {
                 mediaType = 'video';
                 content = viewOnceContainer.videoMessage.caption || '';
-                const buffer = await downloadContentFromMessage(viewOnceContainer.videoMessage, 'video');
-                mediaPath = path.join(TEMP_MEDIA_DIR, `${messageId}.mp4`);
-                await writeFile(mediaPath, buffer);
-                isViewOnce = true;
+                const buffer = await safeDownload(viewOnceContainer.videoMessage, 'video');
+                if (buffer) {
+                    mediaPath = path.join(TEMP_MEDIA_DIR, `${messageId}.mp4`);
+                    await writeFile(mediaPath, buffer);
+                    isViewOnce = true;
+                }
             }
         } else if (message.message?.conversation) {
             content = message.message.conversation;
@@ -145,27 +160,35 @@ async function storeMessage(sock, message) {
         } else if (message.message?.imageMessage) {
             mediaType = 'image';
             content = message.message.imageMessage.caption || '';
-            const buffer = await downloadContentFromMessage(message.message.imageMessage, 'image');
-            mediaPath = path.join(TEMP_MEDIA_DIR, `${messageId}.jpg`);
-            await writeFile(mediaPath, buffer);
+            const buffer = await safeDownload(message.message.imageMessage, 'image');
+            if (buffer) {
+                mediaPath = path.join(TEMP_MEDIA_DIR, `${messageId}.jpg`);
+                await writeFile(mediaPath, buffer);
+            }
         } else if (message.message?.stickerMessage) {
             mediaType = 'sticker';
-            const buffer = await downloadContentFromMessage(message.message.stickerMessage, 'sticker');
-            mediaPath = path.join(TEMP_MEDIA_DIR, `${messageId}.webp`);
-            await writeFile(mediaPath, buffer);
+            const buffer = await safeDownload(message.message.stickerMessage, 'sticker');
+            if (buffer) {
+                mediaPath = path.join(TEMP_MEDIA_DIR, `${messageId}.webp`);
+                await writeFile(mediaPath, buffer);
+            }
         } else if (message.message?.videoMessage) {
             mediaType = 'video';
             content = message.message.videoMessage.caption || '';
-            const buffer = await downloadContentFromMessage(message.message.videoMessage, 'video');
-            mediaPath = path.join(TEMP_MEDIA_DIR, `${messageId}.mp4`);
-            await writeFile(mediaPath, buffer);
+            const buffer = await safeDownload(message.message.videoMessage, 'video');
+            if (buffer) {
+                mediaPath = path.join(TEMP_MEDIA_DIR, `${messageId}.mp4`);
+                await writeFile(mediaPath, buffer);
+            }
         } else if (message.message?.audioMessage) {
             mediaType = 'audio';
             const mime = message.message.audioMessage.mimetype || '';
             const ext = mime.includes('mpeg') ? 'mp3' : (mime.includes('ogg') ? 'ogg' : 'mp3');
-            const buffer = await downloadContentFromMessage(message.message.audioMessage, 'audio');
-            mediaPath = path.join(TEMP_MEDIA_DIR, `${messageId}.${ext}`);
-            await writeFile(mediaPath, buffer);
+            const buffer = await safeDownload(message.message.audioMessage, 'audio');
+            if (buffer) {
+                mediaPath = path.join(TEMP_MEDIA_DIR, `${messageId}.${ext}`);
+                await writeFile(mediaPath, buffer);
+            }
         }
 
         messageStore.set(messageId, {

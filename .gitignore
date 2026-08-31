@@ -7,10 +7,12 @@ temp/
 baileys_store.json
 data/*.db
 data/*.db-*
+data/sessions.json
 data/backups/
 
 # WhatsApp credentials — never commit these
 session/
+sessions/
 .env
 
 # Logs and editor files

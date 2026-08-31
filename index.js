@@ -72,8 +72,8 @@ setInterval(() => {
     }
 }, 30_000) // check every 30 seconds
 
-let phoneNumber = "237683399501"
-let owner = JSON.parse(fs.readFileSync('./data/owner.json'))
+let phoneNumber = settings.ownerNumber
+let owner = settings.ownerNumber
 
 global.botname = "franck-bot"
 global.themeemoji = "•"
@@ -95,7 +95,7 @@ const question = (text) => {
 async function startXeonBotInc() {
     try {
         let { version, isLatest } = await fetchLatestBaileysVersion()
-        const { state, saveCreds } = await useMultiFileAuthState(`./session`)
+        const { state, saveCreds } = await useMultiFileAuthState(process.env.SESSION_DIR || `./session`)
         const msgRetryCounterCache = new NodeCache()
 
         const XeonBotInc = makeWASocket({
@@ -374,8 +374,11 @@ async function startXeonBotInc() {
 
 
 // Start background services and the authenticated dashboard.
-startServices()
-startDashboard()
+// Child sessions (multi-session bots) skip these to save RAM.
+if (process.env.CHILD_SESSION !== '1') {
+    startServices()
+    startDashboard()
+}
 
 // Start the bot with error handling
 startXeonBotInc().catch(error => {

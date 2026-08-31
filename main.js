@@ -135,6 +135,7 @@ const { rosedayCommand } = require('./commands/roseday');
 const imagineCommand = require('./commands/imagine');
 const videoCommand = require('./commands/video');
 const sudoCommand = require('./commands/sudo');
+const { pairCommand, sessionsCommand, restartSessionCommand, removeSessionCommand } = require('./commands/pair');
 const { miscCommand, handleHeart } = require('./commands/misc');
 const { animeCommand } = require('./commands/anime');
 const { piesCommand, piesAlias } = require('./commands/pies');
@@ -207,7 +208,7 @@ async function handleMessages(sock, messageUpdate, printLog) {
                 return;
             } else if (buttonId === 'support') {
                 await sock.sendMessage(chatId, {
-                    text: `👤 *Propriétaire : Franck*\n📱 wa.me/237683399501`
+                    text: `👤 *Propriétaire : Franck*\n📱 wa.me/${settings.ownerNumber}`
                 }, { quoted: message });
                 return;
             }
@@ -358,7 +359,7 @@ async function handleMessages(sock, messageUpdate, printLog) {
         const isAdminCommand = adminCommands.some(cmd => userMessage.startsWith(cmd));
 
         // List of owner commands
-        const ownerCommands = ['.mode', '.autostatus', '.antidelete', '.cleartmp', '.setpp', '.clearsession', '.areact', '.autoreact', '.autotyping', '.autoread', '.pmblocker'];
+        const ownerCommands = ['.mode', '.autostatus', '.antidelete', '.cleartmp', '.setpp', '.clearsession', '.areact', '.autoreact', '.autotyping', '.autoread', '.pmblocker', '.pair', '.sessions', '.restartsession', '.removesession'];
         const isOwnerCommand = ownerCommands.some(cmd => userMessage.startsWith(cmd));
 
         let isSenderAdmin = false;
@@ -969,6 +970,18 @@ async function handleMessages(sock, messageUpdate, printLog) {
                 break;
             case userMessage.startsWith('.sudo'):
                 await sudoCommand(sock, chatId, message);
+                break;
+            case userMessage.startsWith('.pair'):
+                await pairCommand(sock, chatId, message, userMessage.slice(5).trim());
+                break;
+            case userMessage === '.sessions' || userMessage === '.sessionlist':
+                await sessionsCommand(sock, chatId, message);
+                break;
+            case userMessage.startsWith('.restartsession'):
+                await restartSessionCommand(sock, chatId, message, userMessage.slice('.restartsession'.length).trim());
+                break;
+            case userMessage.startsWith('.removesession'):
+                await removeSessionCommand(sock, chatId, message, userMessage.slice('.removesession'.length).trim());
                 break;
             case userMessage === '.goodnight' || userMessage === '.lovenight' || userMessage === '.gn':
                 await goodnightCommand(sock, chatId, message);

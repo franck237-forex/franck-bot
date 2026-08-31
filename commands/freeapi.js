@@ -30,7 +30,10 @@ const COMMANDS = new Set([
   'shorturl', 'short', 'qr', 'githubuser', 'ghuser',
   'technews', 'hn', 'randomuser', 'time', 'heure',
   'holidays', 'feries', 'fériés', 'earthquake', 'seisme', 'séisme',
-  'issnow', 'issposition', 'sun', 'soleil'
+  'issnow', 'issposition', 'sun', 'soleil',
+  'chuck', 'chucknorris', 'dadjoke', 'blague', 'zipcode', 'codepostal',
+  'uni', 'universite', 'fox', 'renard', 'cat', 'chat', 'age', 'gender', 'genre',
+  'nation', 'nationality', 'urban', 'funfact', 'fait'
 ]);
 
 const WEATHER_CODES = {
@@ -559,6 +562,94 @@ async function sun(sock, chatId, message, query) {
     `Coucher : ${data.daily?.sunset?.[0]?.split('T')[1] || 'N/D'}\nDurée du jour : ${number((data.daily?.daylight_duration?.[0] || 0) / 3600)} h\n\n_Source : Open-Meteo_`);
 }
 
+async function chuckNorris(sock, chatId, message) {
+  const data = await requestJson('https://api.chucknorris.io/jokes/random', { ttl: 60_000 });
+  return reply(sock, chatId, message, `🥋 *Chuck Norris*\n${data.value || 'Aucune blague trouvée.'}`);
+}
+
+async function dadJoke(sock, chatId, message) {
+  const data = await requestJson('https://icanhazdadjoke.com/', { ttl: 60_000, headers: { Accept: 'application/json' } });
+  return reply(sock, chatId, message, `😂 *Dad Joke*\n${data.joke || 'Aucune blague trouvée.'}`);
+}
+
+async function zipCode(sock, chatId, message, query) {
+  requireQuery(query, '.zipcode 90210');
+  const data = await requestJson(`https://api.zippopotam.us/us/${encodeURIComponent(query)}`, { ttl: 86400_000 });
+  const place = data.places?.[0];
+  if (!place) return reply(sock, chatId, message, `📍 Code postal ${query} introuvable (États-Unis uniquement).`);
+  return reply(sock, chatId, message,
+    `📍 *Code postal ${data['post code']}* (${data.country})\n` +
+    `Ville : ${place['place name']}\nÉtat : ${place.state} (${place['state abbreviation']})\n` +
+    `Coordonnées : ${number(place.latitude)}, ${number(place.longitude)}\n\n_Source : Zippopotam_`);
+}
+
+async function universities(sock, chatId, message, query) {
+  requireQuery(query, '.uni cambridge');
+  const data = await requestJson(`https://universities.hipolabs.com/search?name=${encodeURIComponent(query)}`, { ttl: 86400_000 });
+  if (!Array.isArray(data) || data.length === 0) return reply(sock, chatId, message, `🎓 Aucune université trouvée pour « ${query} ».`);
+  const list = data.slice(0, 8).map((u, i) => `${i + 1}. ${u.name} — ${u.country}`).join('\n');
+  return reply(sock, chatId, message, `🎓 *Universités — « ${query} »*\n${list}\n\n_Source : Hipolabs_`);
+}
+
+async function foxImage(sock, chatId, message) {
+  const data = await requestJson('https://randomfox.ca/floof/', { ttl: 0 });
+  return sendImage(sock, chatId, message, data.image, '🦊 *Renard aléatoire*');
+}
+
+async function catImage(sock, chatId, message) {
+  const data = await requestJson('https://cataas.com/cat?json=true', { ttl: 0 });
+  const url = data.url || `https://cataas.com/cat/${data.id}`;
+  return sendImage(sock, chatId, message, url, '🐱 *Chat aléatoire*');
+}
+
+async function ageGuess(sock, chatId, message, query) {
+  requireQuery(query, '.age michel');
+  const data = await requestJson(`https://api.agify.io?name=${encodeURIComponent(query)}`, { ttl: 86400_000 });
+  const age = data.age ?? null;
+  if (age == null) return reply(sock, chatId, message, `❓ Aucune donnée pour le prénom « ${query} ».`);
+  return reply(sock, chatId, message, `🎂 *Prénom :* ${data.name}\n*Âge estimé :* ${age} ans\n_(basé sur ${data.count || 0} occurrences)_\n\n_Source : Agify_`);
+}
+
+async function genderGuess(sock, chatId, message, query) {
+  requireQuery(query, '.gender michel');
+  const data = await requestJson(`https://api.genderize.io?name=${encodeURIComponent(query)}`, { ttl: 86400_000 });
+  if (!data.gender) return reply(sock, chatId, message, `❓ Aucune donnée pour le prénom « ${query} ».`);
+  const genre = data.gender === 'male' ? '♂️ masculin' : '♀️ féminin';
+  return reply(sock, chatId, message, `👤 *Prénom :* ${data.name}\n*Genre :* ${genre}\n*Probabilité :* ${Math.round((data.probability || 0) * 100)}%\n\n_Source : Genderize_`);
+}
+
+async function nationGuess(sock, chatId, message, query) {
+  requireQuery(query, '.nation michel');
+  const data = await requestJson(`https://api.nationalize.io?name=${encodeURIComponent(query)}`, { ttl: 86400_000 });
+  const countries = data.country || [];
+  if (countries.length === 0) return reply(sock, chatId, message, `❓ Aucune donnée pour le prénom « ${query} ».`);
+  const list = countries.slice(0, 5).map((c) => `${c.country_id} (${Math.round(c.probability * 100)}%)`).join(', ');
+  return reply(sock, chatId, message, `🌍 *Prénom :* ${data.name}\n*Origines probables :* ${list}\n\n_Source : Nationalize_`);
+}
+
+async function urbanDictionary(sock, chatId, message, query) {
+  if (query) {
+    const data = await requestJson(`https://api.urbandictionary.com/v0/define?term=${encodeURIComponent(query)}`, { ttl: 86400_000 });
+    const entry = data.list?.[0];
+    if (!entry) return reply(sock, chatId, message, `📖 Aucune définition pour « ${query} ».`);
+    return reply(sock, chatId, message,
+      `📖 *${entry.word}*\n\n${truncate(String(entry.definition).replace(/\[|\]/g, ''), 900)}\n\n` +
+      `📝 _Exemple :_ ${truncate(String(entry.example || '—').replace(/\[|\]/g, ''), 400)}\n` +
+      `👍 ${entry.thumbs_up} 👎 ${entry.thumbs_down}\n\n_Source : Urban Dictionary_`);
+  }
+  const data = await requestJson('https://api.urbandictionary.com/v0/random', { ttl: 60_000 });
+  const entry = data.list?.[0];
+  if (!entry) return reply(sock, chatId, message, '📖 Aucune définition aléatoire trouvée.');
+  return reply(sock, chatId, message,
+    `📖 *${entry.word}* (aléatoire)\n\n${truncate(String(entry.definition).replace(/\[|\]/g, ''), 900)}\n\n` +
+    `👍 ${entry.thumbs_up} 👎 ${entry.thumbs_down}\n\n_Source : Urban Dictionary_`);
+}
+
+async function uselessFact(sock, chatId, message) {
+  const data = await requestJson('https://uselessfacts.jsph.pl/api/v2/facts/random?language=en', { ttl: 60_000 });
+  return reply(sock, chatId, message, `🤯 *Fait insolite*\n${data.text || 'Aucun fait trouvé.'}\n\n_Source : Useless Facts_`);
+}
+
 function apiStatusText() {
   const services = [
     ['Gemini', 'GEMINI_API_KEY'],
@@ -596,7 +687,10 @@ function apiHelp() {
     `🪙 .crypto BTC | .technews | .space | .apod\n` +
     `🕌 .priere ville,pays | .coran 2:255\n` +
     `📅 .feries CM 2026 | .seisme | .issnow\n` +
-    `🎲 .conseil | .catfact | .dog | .randomuser\n\n` +
+    `🎲 .conseil | .catfact | .dog | .randomuser\n` +
+    `😂 .chuck | .dadjoke | .funfact | .urban [mot]\n` +
+    `📍 .zipcode <code> | .uni <nom> | .age <prénom> | .gender <prénom> | .nation <prénom>\n` +
+    `🖼️ .fox | .cat\n\n` +
     `Ces commandes utilisent des API sans clé. Tape *.apis* pour revoir cette liste.`;
 }
 
@@ -635,6 +729,17 @@ async function handleFreeApiCommand(sock, chatId, message, rawText) {
       case 'earthquake': case 'seisme': case 'séisme': return await earthquake(sock, chatId, message);
       case 'issnow': case 'issposition': return await iss(sock, chatId, message);
       case 'sun': case 'soleil': return await sun(sock, chatId, message, query);
+      case 'chuck': case 'chucknorris': return await chuckNorris(sock, chatId, message);
+      case 'dadjoke': case 'blague': return await dadJoke(sock, chatId, message);
+      case 'zipcode': case 'codepostal': return await zipCode(sock, chatId, message, query);
+      case 'uni': case 'universite': return await universities(sock, chatId, message, query);
+      case 'fox': case 'renard': return await foxImage(sock, chatId, message);
+      case 'cat': case 'chat': return await catImage(sock, chatId, message);
+      case 'age': return await ageGuess(sock, chatId, message, query);
+      case 'gender': case 'genre': return await genderGuess(sock, chatId, message, query);
+      case 'nation': case 'nationality': return await nationGuess(sock, chatId, message, query);
+      case 'urban': return await urbanDictionary(sock, chatId, message, query);
+      case 'funfact': case 'fait': return await uselessFact(sock, chatId, message);
       default: return false;
     }
   } catch (error) {

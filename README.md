@@ -62,6 +62,19 @@ Consulte [DASHBOARD.md](DASHBOARD.md) pour le déploiement sécurisé.
 - `.health` — état du bot ;
 - `.dashboard` — accès propriétaire au dashboard.
 
+## Multi-session (ajouter d'autres utilisateurs)
+
+Chaque utilisateur ajouté reçoit **son propre dossier de session** et tourne dans
+**son propre processus** :
+
+- `.pair <numero>` — génère un code de couplage et démarre un bot pour ce numéro ;
+- `.sessions` — liste des sessions ;
+- `.restartsession <numero>` — relance une session ;
+- `.removesession <numero>` — arrête et supprime une session.
+
+Voir [MULTI_SESSION.md](MULTI_SESSION.md) pour le fonctionnement, la configuration
+(`MAX_SESSIONS`, etc.) et les limites de RAM réelles.
+
 ## Données et sécurité
 
 - Les secrets sont lus depuis `.env`, jamais depuis les fichiers JavaScript.
