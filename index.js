@@ -307,26 +307,34 @@ async function startXeonBotInc() {
         }
         
         if (connection === 'close') {
-            const shouldReconnect = (lastDisconnect?.error)?.output?.statusCode !== DisconnectReason.loggedOut
             const statusCode = lastDisconnect?.error?.output?.statusCode
+            const errorMessage = lastDisconnect?.error?.message || String(lastDisconnect?.error || '')
             
-            console.log(chalk.red(`Connection closed due to ${lastDisconnect?.error}, reconnecting ${shouldReconnect}`))
+            // Network-level failures are TRANSIENT and must NEVER wipe the
+            // session. Only a genuine logout from the WhatsApp server (401)
+            // should require re-authentication — and even then we keep a
+            // backup instead of deleting.
+            const isNetworkIssue = /Connection (Failure|was lost|Closed|closed)|timed out|timedOut|ECONN|ETIMEDOUT|ENOTFOUND|socket hang up|restart required/i.test(errorMessage)
+            const isRealLogout = statusCode === DisconnectReason.loggedOut && !isNetworkIssue
             
-            if (statusCode === DisconnectReason.loggedOut || statusCode === 401) {
+            console.log(chalk.red(`Connection closed (${statusCode || 'unknown'} ${errorMessage ? '· ' + errorMessage : ''})`))
+            
+            if (isRealLogout) {
+                const sessionDir = process.env.SESSION_DIR || './session'
                 try {
-                    rmSync('./session', { recursive: true, force: true })
-                    console.log(chalk.yellow('Session folder deleted. Please re-authenticate.'))
+                    const backup = `${sessionDir}.bak-${Date.now()}`
+                    fs.renameSync(sessionDir, backup)
+                    console.log(chalk.yellow(`Session déplacée vers ${backup}. Ré-authentification nécessaire (nouveau code de couplage ci-dessous).`))
                 } catch (error) {
-                    console.error('Error deleting session:', error)
+                    console.error('Erreur sauvegarde session:', error)
                 }
-                console.log(chalk.red('Session logged out. Please re-authenticate.'))
+            } else {
+                console.log(chalk.yellow(`⚠️ Coupure réseau ou serveur injoignable. La session est conservée. Nouvelle tentative dans quelques secondes...`))
             }
             
-            if (shouldReconnect) {
-                console.log(chalk.yellow('Reconnecting...'))
-                await delay(5000)
-                startXeonBotInc()
-            }
+            console.log(chalk.yellow('Reconnecting...'))
+            await delay(5000)
+            startXeonBotInc()
         }
     })
 
