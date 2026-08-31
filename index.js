@@ -91,6 +91,26 @@ const question = (text) => {
     }
 }
 
+// Wait until the socket reaches a usable connection state before sending
+// sensitive requests (e.g. pairing code). For a fresh account the socket sits
+// in 'connecting' while waiting for the user to link a device.
+function waitForSocketReady(sock, timeoutMs = 30000) {
+    return new Promise((resolve, reject) => {
+        let timer
+        const cleanup = () => { clearTimeout(timer); sock.ev.off('connection.update', onUpdate) }
+        const onUpdate = ({ connection, lastDisconnect }) => {
+            if (connection === 'connecting' || connection === 'open') { cleanup(); resolve() }
+            else if (connection === 'close') {
+                const code = lastDisconnect?.error?.output?.statusCode
+                cleanup()
+                reject(new Error(`Connexion fermée (${code || lastDisconnect?.error || 'inconnu'})`))
+            }
+        }
+        timer = setTimeout(() => { cleanup(); reject(new Error('Délai de connexion WhatsApp dépassé')) }, timeoutMs)
+        sock.ev.on('connection.update', onUpdate)
+    })
+}
+
 
 async function startXeonBotInc() {
     try {
@@ -230,17 +250,31 @@ async function startXeonBotInc() {
             process.exit(1);
         }
 
-        setTimeout(async () => {
+        // Wait for a usable connection before requesting the pairing code,
+        // with retries. Calling requestPairingCode too early (or while another
+        // instance holds the same session) always fails with "Connection Closed".
+        ;(async () => {
             try {
-                let code = await XeonBotInc.requestPairingCode(phoneNumber)
+                await waitForSocketReady(XeonBotInc)
+                let code = null
+                let lastErr = null
+                for (let attempt = 0; attempt < 5 && !code; attempt++) {
+                    try {
+                        code = await XeonBotInc.requestPairingCode(phoneNumber)
+                    } catch (e) {
+                        lastErr = e
+                        await sleep(2500)
+                    }
+                }
+                if (!code) throw lastErr || new Error('No pairing code')
                 code = code?.match(/.{1,4}/g)?.join("-") || code
                 console.log(chalk.black(chalk.bgGreen(`Your Pairing Code : `)), chalk.black(chalk.white(code)))
                 console.log(chalk.yellow(`\nPlease enter this code in your WhatsApp app:\n1. Open WhatsApp\n2. Go to Settings > Linked Devices\n3. Tap "Link a Device"\n4. Enter the code shown above`))
             } catch (error) {
                 console.error('Error requesting pairing code:', error)
-                console.log(chalk.red('Failed to get pairing code. Please check your phone number and try again.'))
+                console.log(chalk.red('Failed to get pairing code. Assurez-vous qu\'aucune autre instance du bot n\'utilise la même session, puis relancez.'))
             }
-        }, 3000)
+        })()
     }
 
     // Connection handling
