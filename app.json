@@ -1,0 +1,62 @@
+{
+  "name": "franck-bot",
+  "version": "1.0.0",
+  "description": "franck-bot - A powerful multi-device WhatsApp bot by Franck (KnightBot connection mode)",
+  "keywords": ["franck-bot", "whatsapp-bot", "baileys", "whatsapp-md-bot"],
+  "success_url": "/",
+  "stack": "container",
+  "env": {
+    "BOT_NAME": {
+      "description": "Name of your bot",
+      "required": false,
+      "value": "franck-bot"
+    },
+    "OWNER_NAME": {
+      "description": "Owner name",
+      "required": false,
+      "value": "Franck"
+    },
+    "OWNER_NUMBER": {
+      "description": "Owner WhatsApp number (country code + number, digits only). Used to generate the pairing code.",
+      "required": true,
+      "value": "237681158626"
+    },
+    "MODE": {
+      "description": "Bot mode: 'public' (everyone can use) or 'private' (only bot owner)",
+      "required": true,
+      "value": "public"
+    },
+    "TIME_ZONE": {
+      "description": "Your timezone (e.g., Africa/Douala, America/New_York, Asia/Kolkata)",
+      "required": true,
+      "value": "Africa/Douala"
+    },
+    "AUTO_LIKE_STATUS": {
+      "description": "Auto-like WhatsApp statuses. Set true or false.",
+      "required": false,
+      "value": "true"
+    },
+    "AUTO_READ_STATUS": {
+      "description": "Auto-view WhatsApp statuses. Set true or false.",
+      "required": false,
+      "value": "true"
+    },
+    "DATABASE_URL": {
+      "description": "PostgreSQL connection URL. Leave blank to use auto-provisioned Heroku Postgres, or supply your own (Neon, Supabase, etc.). Falls back to SQLite if empty.",
+      "required": false,
+      "value": ""
+    }
+  },
+  "addons": [
+    {
+      "plan": "heroku-postgresql:essential-0",
+      "as": "DATABASE"
+    }
+  ],
+  "formation": {
+    "web": {
+      "quantity": 1,
+      "size": "basic"
+    }
+  }
+}
