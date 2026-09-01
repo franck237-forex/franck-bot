@@ -101,7 +101,9 @@ gmd(
             });
 
             sock.ev.process(async (events) => {
-                if (events["creds.update"]) await saveCreds();
+                if (events["creds.update"]) {
+                    try { await saveCreds(); } catch (_) {}
+                }
             });
 
             // ── Demander le code (retry/backoff — PAS besoin d'attendre "open") ─
@@ -130,15 +132,21 @@ gmd(
             );
 
             // ── Persister la session une fois couplée ─────────────────────────
-            const persistSession = () => {
+            // IMPORTANT : on ferme D'ABORD le socket (plus d'écriture de creds),
+            // puis on COPIE tempDir → finalDir, puis on supprime tempDir.
+            // Renommer pendant que baileys écrit encore → ENOENT → crash du bot.
+            const persistSession = async () => {
+                try { sock.end(undefined); } catch (_) {}
+                await sleep(500); // laisse les écritures en attente se terminer
                 try {
                     fs.mkdirSync(sessionsRoot, { recursive: true });
                     if (fs.existsSync(finalDir)) fs.rmSync(finalDir, { recursive: true, force: true });
-                    fs.renameSync(tempDir, finalDir);
+                    fs.cpSync(tempDir, finalDir, { recursive: true });
+                    fs.rmSync(tempDir, { recursive: true, force: true });
                 } catch (e) {
-                    try { fs.cpSync(tempDir, finalDir, { recursive: true }); } catch (_) {}
+                    try { fs.renameSync(tempDir, finalDir); } catch (_) {}
                 }
-                reply(`✅ *Session créée !*\n\n📱 +${number} est maintenant couplé.\nDossier : *sessions/${number}*`).catch(() => {});
+                await reply(`✅ *Session créée !*\n\n📱 +${number} est maintenant couplé.\nDossier : *sessions/${number}*`).catch(() => {});
             };
 
             await new Promise((resolve) => {
@@ -146,10 +154,10 @@ gmd(
                 const finish = () => { if (!settled) { settled = true; resolve(); } };
 
                 const onCredsUpdate = (creds) => {
+                    if (settled) return;
                     if (creds && creds.registered) {
                         clearTimeout(timer);
-                        persistSession();
-                        finish();
+                        persistSession().finally(finish);
                     }
                 };
 
@@ -164,8 +172,7 @@ gmd(
                 // Déjà couplé entre-temps ?
                 if (state.creds.registered) {
                     clearTimeout(timer);
-                    persistSession();
-                    finish();
+                    persistSession().finally(finish);
                 }
             });
 
