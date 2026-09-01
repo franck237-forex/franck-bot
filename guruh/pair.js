@@ -31,6 +31,7 @@ const {
     useMultiFileAuthState,
     fetchLatestWaWebVersion,
     makeCacheableSignalKeyStore,
+    DisconnectReason,
 } = require("@whiskeysockets/baileys");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -131,41 +132,147 @@ async function resolveTarget(conText, Guru) {
 // ─── Anti-concurrence : un seul couplage en cours par numéro ────────────────
 const inProgress = new Set();
 
-// Attendre que la session soit enregistrée (creds.registered + me).
-function waitForRegistration(sock, state, timeoutMs) {
-    return new Promise((resolve) => {
-        if (state.creds.registered && state.creds.me) return resolve(true);
-        let done = false;
-        const timer = setTimeout(() => {
-            if (!done) { done = true; sock.ev.off("creds.update", onUpdate); resolve(false); }
-        }, timeoutMs);
-        const onUpdate = (creds) => {
-            if (!done && creds && creds.registered && creds.me) {
-                done = true;
-                clearTimeout(timer);
-                resolve(true);
-            }
-        };
-        sock.ev.on("creds.update", onUpdate);
+// Crée un socket de couplage avec une session multi-fichiers donnée.
+async function buildPairSocket(authDir) {
+    const { version } = await fetchLatestWaWebVersion().catch(() => ({ version: [2, 3000, 1015901307] }));
+    const { state, saveCreds } = await useMultiFileAuthState(authDir);
+
+    const sock = makeWASocket({
+        version,
+        logger: pino({ level: "silent" }),
+        browser: ["Ubuntu", "Chrome", "22.04.4"],
+        auth: {
+            creds: state.creds,
+            keys: makeCacheableSignalKeyStore(state.keys, pino({ level: "silent" })),
+        },
+        printQRInTerminal: false,
+        syncFullHistory: false,
+        shouldSyncHistoryMessage: () => false,
+        markOnlineOnConnect: false,
     });
+
+    // saveCreds non-fatal : une écriture ne doit jamais faire tomber le bot
+    sock.ev.process(async (events) => {
+        if (events["creds.update"]) {
+            try { await saveCreds(); } catch (_) {}
+        }
+    });
+
+    return { sock, state, saveCreds };
 }
 
-// Attendre que la connexion soit pleinement ouverte (ou timeout).
-function waitForOpen(sock, timeoutMs) {
-    return new Promise((resolve) => {
-        let done = false;
-        const timer = setTimeout(() => {
-            if (!done) { done = true; sock.ev.off("connection.update", onConn); resolve(); }
-        }, timeoutMs);
-        const onConn = (update) => {
-            if (!done && update.connection === "open") {
-                done = true;
+// Demande un code de couplage (retry/backoff — PAS besoin d'attendre "open").
+async function requestCode(sock, number, attempts = 6) {
+    for (let attempt = 0; attempt < attempts; attempt++) {
+        await sleep(3000 + attempt * 3000);
+        try {
+            const code = await sock.requestPairingCode(number);
+            if (code) return code;
+        } catch (e) {
+            console.log(`[pair] essai ${attempt + 1}/${attempts} : ${e.message || e}`);
+        }
+    }
+    return null;
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+//  COUPLAGE COMPLET (corrigé) — suit le flux réel du protocole :
+//
+//    1. code de couplage généré
+//    2. téléphone saisit le code → pair-success (creds.registered = true)
+//    3. le serveur ferme avec 515 (restartRequired) = signal "reconnecte-toi"
+//    4. ⚠️ OBLIGATOIRE : reconnexion avec les creds sauvegardés
+//    5. connection "open" sur la 2e connexion = lien TERMINÉ
+//
+//  Sans l'étape 4, le téléphone affiche "impossible de lier l'appareil"
+//  même si la session a été enregistrée côté serveur.
+// ════════════════════════════════════════════════════════════════════════════
+async function pairNumber(number, authDir, timeoutMs, onCode) {
+    // ── Étape 1 : socket initial + code de couplage ─────────────────────────
+    const { sock, saveCreds } = await buildPairSocket(authDir);
+
+    const code = await requestCode(sock, number);
+    if (!code) {
+        try { sock.end(undefined); } catch (_) {}
+        return { ok: false, error: "Impossible d'obtenir un code de couplage." };
+    }
+
+    // ── Informer l'utilisateur IMMÉDIATEMENT (avant d'attendre le téléphone) ─
+    if (typeof onCode === "function") {
+        try { await onCode(code); } catch (_) {}
+    }
+
+    // ── Étape 2 : attendre pair-success (registered) puis 515 restart ─────
+    const firstPhase = await new Promise((resolve) => {
+        let settled = false;
+        const finish = (r) => { if (!settled) { settled = true; resolve(r); } };
+
+        const timer = setTimeout(() => finish({ phase: "timeout" }), timeoutMs);
+
+        sock.ev.on("connection.update", (u) => {
+            if (u.connection === "close") {
+                const status = u.lastDisconnect?.error?.output?.statusCode;
+                if (status === DisconnectReason.restartRequired || status === 515) {
+                    clearTimeout(timer);
+                    finish({ phase: "restart" });
+                } else if (status === DisconnectReason.loggedOut || status === 401) {
+                    clearTimeout(timer);
+                    finish({ phase: "loggedOut" });
+                }
+            } else if (u.connection === "open") {
+                // (cas rare : déjà ouvert sans 515 — on considère le lien ok)
                 clearTimeout(timer);
-                resolve();
+                finish({ phase: "open" });
             }
-        };
-        sock.ev.on("connection.update", onConn);
+        });
     });
+
+    if (firstPhase.phase === "timeout") {
+        try { sock.end(undefined); } catch (_) {}
+        return { ok: false, error: "timeout" };
+    }
+    if (firstPhase.phase === "loggedOut") {
+        try { sock.end(undefined); } catch (_) {}
+        return { ok: false, error: "Le code a été refusé (session invalide)." };
+    }
+
+    try { sock.end(undefined); } catch (_) {}
+    await sleep(1000);
+
+    // ── Étape 3 : RECONNEXION obligatoire pour finaliser le lien ───────────
+    const { sock: sock2, saveCreds: saveCreds2 } = await buildPairSocket(authDir);
+    try { await saveCreds2(); } catch (_) {}
+
+    const finalOpen = await new Promise((resolve) => {
+        let settled = false;
+        const finish = (r) => { if (!settled) { settled = true; resolve(r); } };
+
+        const timer = setTimeout(() => finish(false), 30_000);
+
+        sock2.ev.on("connection.update", (u) => {
+            if (u.connection === "open") {
+                clearTimeout(timer);
+                finish(true);
+            } else if (u.connection === "close") {
+                const status = u.lastDisconnect?.error?.output?.statusCode;
+                if (status === DisconnectReason.loggedOut || status === 401) {
+                    clearTimeout(timer);
+                    finish(false);
+                }
+                // restartRequired / autres : laisser retenter (boucle interne baileys)
+            }
+        });
+    });
+
+    // Attendre que la session soit réellement enregistrée
+    for (let i = 0; i < 10; i++) {
+        if (isRegisteredSession(number)) break;
+        await sleep(1000);
+    }
+
+    try { sock2.end(undefined); } catch (_) {}
+
+    return { ok: finalOpen, code };
 }
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -214,92 +321,30 @@ gmd(
         await react("🔑");
 
         const finalDir = sessionDir(targetNumber);
-        let sock = null;
 
         try {
             // Départ propre : supprime tout état partiel d'une tentative précédente
             if (fs.existsSync(finalDir)) fs.rmSync(finalDir, { recursive: true, force: true });
             fs.mkdirSync(finalDir, { recursive: true });
 
-            const { version } = await fetchLatestWaWebVersion().catch(() => ({ version: [2, 3000, 1015901307] }));
             // ⚠️ Écriture DIRECTE dans sessions/<numéro> — pas de copie/renommage.
-            const { state, saveCreds } = await useMultiFileAuthState(finalDir);
-
-            sock = makeWASocket({
-                version,
-                logger: pino({ level: "silent" }),
-                browser: ["Ubuntu", "Chrome", "22.04.4"],
-                auth: {
-                    creds: state.creds,
-                    keys: makeCacheableSignalKeyStore(state.keys, pino({ level: "silent" })),
-                },
-                printQRInTerminal: false,
-                syncFullHistory: false,
-                shouldSyncHistoryMessage: () => false,
-                markOnlineOnConnect: false,
+            const result = await pairNumber(targetNumber, finalDir, PAIR_TIMEOUT_MS, async (code) => {
+                const pretty = formatCode(code);
+                console.log(`[pair] code généré pour +${targetNumber} : ${pretty}`);
+                await react("🔑");
+                await reply(
+                    `🔑 *CODE DE COUPLAGE*\n\n` +
+                    `📱 Numéro : +${targetNumber}\n` +
+                    `🔑 Code : *${pretty}*\n\n` +
+                    `1. Ouvre WhatsApp sur le téléphone cible\n` +
+                    `2. Réglages → Appareils connectés → Connecter un appareil\n` +
+                    `3. Saisis le code ci-dessus\n\n` +
+                    `⏳ _Valable ~2-3 minutes. Le bot confirmera dès que le lien est terminé._`
+                );
             });
 
-            // saveCreds non-fatal : une écriture ne doit jamais faire tomber le bot
-            sock.ev.process(async (events) => {
-                if (events["creds.update"]) {
-                    try { await saveCreds(); } catch (_) {}
-                }
-            });
-
-            // ── Demander le code (retry/backoff — PAS besoin d'attendre "open") ─
-            let code = null;
-            for (let attempt = 0; attempt < 6 && !code; attempt++) {
-                await sleep(3000 + attempt * 3000);
-                try {
-                    code = await sock.requestPairingCode(targetNumber);
-                } catch (e) {
-                    console.log(`[pair] essai ${attempt + 1}/6 : ${e.message || e}`);
-                }
-            }
-
-            if (!code) {
-                throw new Error("Impossible d'obtenir un code. Vérifie que le numéro est bien sur WhatsApp, puis réessaie.");
-            }
-
-            const pretty = formatCode(code);
-            console.log(`[pair] code généré pour +${targetNumber} : ${pretty}`);
-            await react("✅");
-            await reply(
-                `🔑 *CODE DE COUPLAGE*\n\n` +
-                `📱 Numéro : +${targetNumber}\n` +
-                `🔑 Code : *${pretty}*\n\n` +
-                `1. Ouvre WhatsApp sur le téléphone cible\n` +
-                `2. Réglages → Appareils connectés → Connecter un appareil\n` +
-                `3. Saisis le code ci-dessus\n\n` +
-                `⏳ _Valable ~2-3 minutes. La session sera enregistrée dans sessions/${targetNumber} dès la connexion._`
-            );
-
-            // ── Attendre l'enregistrement (le téléphone saisit le code) ────────
-            const registered = await waitForRegistration(sock, state, PAIR_TIMEOUT_MS);
-
-            if (!registered) {
-                // Timeout : le code n'a pas été saisi → nettoyer l'état partiel
-                console.log(`[pair] timeout — code non saisi pour +${targetNumber}`);
-                try { sock.end(undefined); } catch (_) {}
-                removeSession(targetNumber);
-                await react("⏱️");
-                return reply(`⏱️ *Code expiré* pour +${targetNumber}.\n\nLa session partielle a été supprimée. Relance *${botPrefix}pair ${targetNumber}* si besoin.`);
-            }
-
-            console.log(`[pair] +${targetNumber} enregistré — finalisation…`);
-
-            // ── Finaliser proprement AVANT de fermer le socket ────────────────
-            // 1) attendre que la connexion soit "open" (handshake post-enregistrement)
-            await waitForOpen(sock, 15000);
-            // 2) petite marge pour les écritures de pré-clés / sync
-            await sleep(2000);
-            // 3) forcer une dernière sauvegarde des credentials à jour
-            try { await saveCreds(); } catch (_) {}
-            // 4) fermer le socket proprement
-            try { sock.end(undefined); } catch (_) {}
-
-            // ── Vérifier que la session est bien complète ─────────────────────
-            if (isRegisteredSession(targetNumber)) {
+            // ── Analyse du résultat ───────────────────────────────────────────
+            if (result.ok === true) {
                 await react("✅");
                 return reply(
                     `✅ *Session créée !*\n\n` +
@@ -309,18 +354,24 @@ gmd(
                 );
             }
 
-            // Session incomplète malgré l'enregistrement → ne pas la garder
-            console.warn(`[pair] session incomplète pour +${targetNumber} — suppression`);
+            if (result.error === "timeout") {
+                console.log(`[pair] timeout — code non saisi pour +${targetNumber}`);
+                removeSession(targetNumber);
+                await react("⏱️");
+                return reply(`⏱️ *Code expiré* pour +${targetNumber}.\n\nLa session partielle a été supprimée. Relance *${botPrefix}pair ${targetNumber}* si besoin.`);
+            }
+
+            // Échec (code refusé, session invalide, ou reconnexion impossible)
+            console.warn(`[pair] échec pour +${targetNumber} : ${result.error}`);
             removeSession(targetNumber);
             await react("❌");
-            return reply(`❌ Session incomplète pour +${targetNumber}. Réessaie *${botPrefix}pair ${targetNumber}*.`);
+            return reply(`❌ Échec du couplage pour +${targetNumber} : ${result.error}\n\nRéessaie *${botPrefix}pair ${targetNumber}*.`);
 
         } catch (err) {
             console.error("[pair] error:", err.message);
             await react("❌");
             await reply(`❌ Échec du couplage : ${err.message}`);
             try { fs.rmSync(finalDir, { recursive: true, force: true }); } catch (_) {}
-            try { sock?.end(undefined); } catch (_) {}
         } finally {
             inProgress.delete(targetNumber);
         }
