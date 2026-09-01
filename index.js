@@ -45,6 +45,9 @@ const {
 
 // ─── Constants ───────────────────────────────────────────────────────────────
 const PORT            = process.env.PORT || 5000;
+// Instances lancées via pair-run.js : pas de serveur web, pas d'auto-restart,
+// pas de watchdog licence (chaque user gère son bot librement sur le serveur).
+const IS_INSTANCE     = process.env.IS_INSTANCE === "true";
 // KnightBot-style local multi-file auth state (no SESSION_ID needed).
 const SESSION_DIR     = process.env.SESSION_DIR || path.join(__dirname, "session");
 const PLUGINS_DIR     = path.join(__dirname, "guruh");
@@ -97,6 +100,10 @@ function startSystemTasks() {
     setInterval(() => {
         if (process.memoryUsage().heapUsed > MEMORY_LIMIT && global.gc) global.gc();
     }, 60_000);
+
+    // Les instances (pair-run.js) sont supervisées par le gestionnaire :
+    // pas de ping HTTP ni d'auto-restart 24h (c'est le superviseur qui relance).
+    if (IS_INSTANCE) return;
 
     // Health ping — keeps the server warm
     setInterval(() => {
@@ -355,9 +362,12 @@ async function sendStartupMessage(socket, s) {
 // ════════════════════════════════════════════════════════════════════════════
 
 (async () => {
-    startWebServer();
+    // Serveur web + licence : uniquement pour le bot principal (pas les instances).
+    if (!IS_INSTANCE) {
+        startWebServer();
+        startExpiryWatchdog();
+    }
     startSystemTasks();
-    startExpiryWatchdog();
     startCleanup();
 
     await initDatabase();

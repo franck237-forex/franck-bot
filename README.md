@@ -21,6 +21,47 @@
 - **Anti-spam / anti-lien / anti-suppression** et protection de groupe.
 - **Configuration 100% par `.env`** — identité, fuseau horaire, auto-features.
 - **Aucun lien vers des chaînes WhatsApp** — le bot n'a ni chaîne ni auto-follow.
+- **Multi-utilisateurs (300+)** — chaque numéro couplé via `.pair` devient un bot à part entière sur le serveur.
+
+---
+
+## 👥 Un bot par utilisateur (sur le serveur)
+
+Chaque numéro que tu couples avec `.pair <numéro>` obtient sa **propre instance
+du bot**, entièrement isolée (session, base de données, préférences, owner).
+L'utilisateur gère SON bot comme il veut — mais **le code reste sur ton serveur**.
+
+### Commandes (dans le bot principal)
+
+| Commande            | Action                                                        |
+|---------------------|---------------------------------------------------------------|
+| `.pair <numéro>`    | Génère un code de couplage → connecte le numéro au bot        |
+| `.unpair <numéro>`  | Supprime la session d'un utilisateur                          |
+| `.users [page]`     | Liste paginée (20/page) des utilisateurs connectés            |
+| `.usercount`        | Nombre total d'utilisateurs connectés                         |
+
+### Lancer les instances
+
+Le gestionnaire `pair-run.js` scanne `sessions/` et lance une instance par numéro :
+
+```bash
+node pair-run.js              # gestionnaire (supervise toutes les instances)
+node pair-run.js list         # état des sessions / instances
+node pair-run.js run <numéro> # lancer UNE instance en avant-plan (test)
+node pair-run.js stop <numéro># arrêter une instance
+```
+
+En production (PM2), lance le gestionnaire une seule fois :
+
+```bash
+pm2 start pair-run.js --name franck-bot-manager
+pm2 save
+```
+
+Chaque instance est **supervisée** (relancée automatiquement en cas de crash) et
+**isolée** : sa session (`sessions/<numéro>/`), sa base SQLite et son store sont
+dans son propre dossier. Le nombre max d'instances simultanées se règle via
+`MAX_INSTANCES` (défaut `5`, à ajuster selon la mémoire du serveur).
 
 ---
 
@@ -107,10 +148,12 @@ pm2 stop franck-bot      # arrêter
 ```
 franck-bot/
 ├── index.js          # Point d'entrée (serveur web + connexion KnightBot)
+├── pair-run.js       # Gestionnaire multi-instances (un bot par utilisateur)
 ├── guru/             # Cœur : config, base de données, connexion, handlers
 ├── guruh/            # Commandes & plugins (hérités de Black Panther MD)
 ├── .env.example      # Modèle de configuration
-└── session/          # Session WhatsApp (créé au premier couplage, ignoré par git)
+├── session/          # Session du bot principal (ignoré par git)
+└── sessions/         # Sessions des utilisateurs couplés (ignoré par git)
 ```
 
 ---
