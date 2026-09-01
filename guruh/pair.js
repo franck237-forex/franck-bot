@@ -1,19 +1,37 @@
 // ════════════════════════════════════════════════════════════════════════════
-//  franck-bot — commande .pair / .unpair
-//  Ajoute (ou retire) un utilisateur à la liste autorisée (sudo).
-//  Un utilisateur autorisé peut utiliser TOUTES les commandes du bot.
+//  franck-bot — commandes .pair / .unpair / .users / .usercount
 //
-//  Usage : .pair <numéro>            ex : .pair 237681158626
-//          .pair  (en répondant à un message / en mentionnant quelqu'un)
-//          .unpair <numéro>
-//  Aliases : pair / adduser / addsudo ·  unpair / removeuser / deluser
+//  .pair <numéro>  → génère un CODE DE COUPLAGE pour connecter le bot à un
+//                    autre numéro. Une fois le code saisi sur le téléphone
+//                    cible, la session est enregistrée dans sessions/<numéro>/.
+//  .unpair <numéro>→ supprime la session d'un utilisateur.
+//  .users [page]   → liste paginée (20 par page) des utilisateurs connectés.
+//  .usercount      → nombre total d'utilisateurs connectés.
+//
+//  Scalabilité : les sessions sont des dossiers dans sessions/ (un par
+//  numéro), AUCUNE limite. Gère 300+ utilisateurs sans problème.
 // ════════════════════════════════════════════════════════════════════════════
 
 "use strict";
 
-const { gmd } = require("../guru");
+const path = require("path");
+const fs   = require("fs");
+const pino = require("pino");
 
-// Nettoie un numéro (espaces, +, -, parenthèses, préfixe 00)
+const { gmd } = require("../guru");
+const {
+    default: makeWASocket,
+    useMultiFileAuthState,
+    fetchLatestWaWebVersion,
+    makeCacheableSignalKeyStore,
+} = require("@whiskeysockets/baileys");
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const SESSIONS_ROOT = path.join(process.cwd(), "sessions");
+const USERS_PER_PAGE = 20;
+
+// ─── Numéro : nettoyage + validation ─────────────────────────────────────────
 function cleanNumber(input) {
     let num = String(input || "").replace(/[\s\-().]/g, "");
     num = num.replace(/[^0-9]/g, "");
@@ -21,7 +39,35 @@ function cleanNumber(input) {
     return num;
 }
 
-// Résout le numéro cible depuis : argument texte, message cité, ou mention.
+function formatCode(code) {
+    return String(code).replace(/(.{4})/g, "$1-").trim().replace(/-$/, "");
+}
+
+// ─── Sessions : liste / compte / suppression (source de vérité = dossiers) ──
+function listSessionNumbers() {
+    try {
+        if (!fs.existsSync(SESSIONS_ROOT)) return [];
+        return fs.readdirSync(SESSIONS_ROOT, { withFileTypes: true })
+            .filter((d) => d.isDirectory() && /^\d{6,15}$/.test(d.name))
+            .map((d) => d.name)
+            .sort();
+    } catch (_) {
+        return [];
+    }
+}
+
+function countSessions() {
+    return listSessionNumbers().length;
+}
+
+function removeSession(number) {
+    const dir = path.join(SESSIONS_ROOT, number);
+    if (!fs.existsSync(dir)) return false;
+    fs.rmSync(dir, { recursive: true, force: true });
+    return true;
+}
+
+// ─── Résolution du numéro cible (texte / message cité / mention) ────────────
 async function resolveTarget(conText, Guru) {
     const { q, args, quotedUser, mentionedJid } = conText;
 
@@ -54,16 +100,22 @@ async function resolveTarget(conText, Guru) {
     return null;
 }
 
+// ─── Anti-concurrence : un seul couplage en cours par numéro ────────────────
+const inProgress = new Set();
+
+// ════════════════════════════════════════════════════════════════════════════
+//  .pair — génère un code de couplage pour connecter le bot à un numéro
+// ════════════════════════════════════════════════════════════════════════════
 gmd(
     {
         pattern: "pair",
-        aliases: ["adduser", "addsudo", "authorize", "grant"],
-        react: "👑",
+        aliases: ["getcode", "paircode", "connect"],
+        react: "🔑",
         category: "owner",
-        description: "Ajoute un utilisateur pour qu'il puisse utiliser toutes les commandes. Usage: .pair <numéro>",
+        description: "Connecte le bot à un autre numéro via un code de couplage. Usage: .pair <numéro>",
     },
     async (from, Guru, conText) => {
-        const { reply, react, isSuperUser, ownerNumber, sender, botPrefix, setSudo, getSudoNumbers } = conText;
+        const { reply, react, isSuperUser, botPrefix } = conText;
 
         if (!isSuperUser) {
             await react("❌");
@@ -75,68 +127,154 @@ gmd(
         if (!targetNumber || targetNumber.length < 6 || targetNumber.length > 15) {
             await react("ℹ️");
             return reply(
-                `👑 *PAIR — Ajouter un utilisateur*\n\n` +
-                `Un utilisateur ajouté pourra utiliser *toutes* les commandes du bot.\n\n` +
+                `🔑 *PAIR — Connecter le bot à un numéro*\n\n` +
+                `Génère un code de couplage : la personne le saisit sur son WhatsApp et sa session est créée.\n\n` +
                 `Usage : *${botPrefix}pair <numéro>*\n` +
                 `Exemple : *${botPrefix}pair 237681158626*\n\n` +
                 `Tu peux aussi répondre à un de ses messages ou le mentionner.`
             );
         }
 
-        const owner = cleanNumber(ownerNumber);
-        if (targetNumber === owner) {
-            await react("ℹ️");
-            return reply(`✅ Ce numéro est déjà le *propriétaire* du bot — accès total permanent.`);
+        if (inProgress.has(targetNumber)) {
+            await react("⏳");
+            return reply(`⏳ Un couplage pour *+${targetNumber}* est déjà en cours…`);
         }
 
-        await react("⏳");
-
-        // Vérification (non bloquante) : le numéro est-il sur WhatsApp ?
-        try {
-            const [check] = await Guru.onWhatsApp(targetNumber);
-            if (check && check.exists === false) {
-                await react("⚠️");
-                return reply(`⚠️ Le numéro *${targetNumber}* ne semble pas enregistré sur WhatsApp.`);
-            }
-        } catch (_) {}
-
-        const senderNumber = cleanNumber(sender);
-        try {
-            const added = await setSudo(targetNumber, senderNumber);
-            const total = (await getSudoNumbers()).length;
-
+        if (fs.existsSync(path.join(SESSIONS_ROOT, targetNumber))) {
             await react("✅");
-            if (added) {
-                await reply(
-                    `✅ *Utilisateur ajouté !*\n\n` +
-                    `📱 Numéro : *+${targetNumber}*\n` +
-                    `🔓 Accès : *toutes les commandes*\n` +
-                    `👥 Utilisateurs autorisés : *${total}*\n\n` +
-                    `Il/elle peut maintenant utiliser toutes les commandes du bot.`
-                );
-            } else {
-                await reply(
-                    `⚠️ *+${targetNumber}* est déjà dans la liste autorisée.\n\n👥 Utilisateurs autorisés : *${total}*`
-                );
+            return reply(`✅ *+${targetNumber}* est déjà connecté au bot.\n\nRetire-le avec *${botPrefix}unpair ${targetNumber}* si besoin.`);
+        }
+
+        inProgress.add(targetNumber);
+        await react("🔑");
+
+        const finalDir = path.join(SESSIONS_ROOT, targetNumber);
+        const tempDir  = path.join(SESSIONS_ROOT, `.pair-${targetNumber}-${Date.now()}`);
+        let sock = null;
+
+        try {
+            fs.mkdirSync(tempDir, { recursive: true });
+
+            const { version } = await fetchLatestWaWebVersion().catch(() => ({ version: [2, 3000, 1015901307] }));
+            const { state, saveCreds } = await useMultiFileAuthState(tempDir);
+
+            sock = makeWASocket({
+                version,
+                logger: pino({ level: "silent" }),
+                browser: ["Ubuntu", "Chrome", "22.04.4"],
+                auth: {
+                    creds: state.creds,
+                    keys: makeCacheableSignalKeyStore(state.keys, pino({ level: "silent" })),
+                },
+                printQRInTerminal: false,
+                syncFullHistory: false,
+                shouldSyncHistoryMessage: () => false,
+                markOnlineOnConnect: false,
+            });
+
+            // saveCreds non-fatal : une écriture ne doit jamais faire tomber le bot
+            sock.ev.process(async (events) => {
+                if (events["creds.update"]) {
+                    try { await saveCreds(); } catch (_) {}
+                }
+            });
+
+            // ── Demander le code (retry/backoff — PAS besoin d'attendre "open") ─
+            let code = null;
+            for (let attempt = 0; attempt < 6 && !code; attempt++) {
+                await sleep(3000 + attempt * 3000);
+                try {
+                    code = await sock.requestPairingCode(targetNumber);
+                } catch (_) {}
             }
-        } catch (error) {
-            console.error("pair error:", error);
+
+            if (!code) {
+                throw new Error("Impossible d'obtenir un code. Vérifie que le numéro est bien sur WhatsApp, puis réessaie.");
+            }
+
+            const pretty = formatCode(code);
+            await react("✅");
+            await reply(
+                `🔑 *CODE DE COUPLAGE*\n\n` +
+                `📱 Numéro : +${targetNumber}\n` +
+                `🔑 Code : *${pretty}*\n\n` +
+                `1. Ouvre WhatsApp sur le téléphone cible\n` +
+                `2. Réglages → Appareils connectés → Connecter un appareil\n` +
+                `3. Saisis le code ci-dessus\n\n` +
+                `⏳ _Le code expire vite. La session sera enregistrée dans sessions/${targetNumber} dès la connexion._`
+            );
+
+            // ── Persister la session une fois couplée ─────────────────────────
+            // IMPORTANT : fermer D'ABORD le socket, puis copier (pas renommer),
+            // puis supprimer — sinon course d'écriture → ENOENT → crash du bot.
+            const persistSession = async () => {
+                try { sock.end(undefined); } catch (_) {}
+                await sleep(500);
+                try {
+                    fs.mkdirSync(SESSIONS_ROOT, { recursive: true });
+                    if (fs.existsSync(finalDir)) fs.rmSync(finalDir, { recursive: true, force: true });
+                    fs.cpSync(tempDir, finalDir, { recursive: true });
+                    fs.rmSync(tempDir, { recursive: true, force: true });
+                } catch (e) {
+                    try { fs.renameSync(tempDir, finalDir); } catch (_) {}
+                }
+                try { reply(`✅ *Session créée !*\n\n📱 +${targetNumber} est maintenant connecté au bot.\n👥 Total connecté : *${countSessions()}*`); } catch (_) {}
+            };
+
+            await new Promise((resolve) => {
+                let settled = false;
+                const finish = () => { if (!settled) { settled = true; resolve(); } };
+
+                const onCredsUpdate = (creds) => {
+                    if (settled) return;
+                    if (creds && creds.registered) {
+                        clearTimeout(timer);
+                        persistSession().finally(finish);
+                    }
+                };
+
+                const timer = setTimeout(() => {
+                    try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch (_) {}
+                    try { reply(`⏱️ *Code expiré* pour +${targetNumber} — la session temporaire a été supprimée. Relance *${botPrefix}pair ${targetNumber}* si besoin.`); } catch (_) {}
+                    finish();
+                }, 3 * 60 * 1000);
+
+                sock.ev.on("creds.update", onCredsUpdate);
+
+                // Déjà couplé entre-temps ?
+                if (state.creds.registered) {
+                    clearTimeout(timer);
+                    persistSession().finally(finish);
+                }
+            });
+
+            try { sock.end(undefined); } catch (_) {}
+
+        } catch (err) {
+            console.error("[pair] error:", err.message);
             await react("❌");
-            await reply(`❌ Échec : ${error.message}`);
+            await reply(`❌ Échec du couplage : ${err.message}`);
+            try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch (_) {}
+            try { sock?.end(undefined); } catch (_) {}
+        } finally {
+            inProgress.delete(targetNumber);
         }
     }
 );
 
+// ════════════════════════════════════════════════════════════════════════════
+//  .unpair — supprime la session d'un utilisateur connecté
+// ════════════════════════════════════════════════════════════════════════════
 gmd(
     {
         pattern: "unpair",
-        aliases: ["removeuser", "deluser", "revoke", "unauthorize"],
-        react: "👑",
+        aliases: ["removeuser", "deluser", "delsession", "disconnect"],
+        react: "🗑️",
         category: "owner",
-        description: "Retire un utilisateur de la liste autorisée. Usage: .unpair <numéro>",
+        description: "Supprime la session d'un utilisateur connecté. Usage: .unpair <numéro>",
     },
     async (from, Guru, conText) => {
-        const { reply, react, isSuperUser, ownerNumber, sender, botPrefix, delSudo, getSudoNumbers } = conText;
+        const { reply, react, isSuperUser, botPrefix } = conText;
 
         if (!isSuperUser) {
             await react("❌");
@@ -147,44 +285,100 @@ gmd(
 
         if (!targetNumber || targetNumber.length < 6) {
             await react("ℹ️");
-            return reply(
-                `👑 *UNPAIR — Retirer un utilisateur*\n\n` +
-                `Usage : *${botPrefix}unpair <numéro>*\n` +
-                `Exemple : *${botPrefix}unpair 237681158626*`
-            );
+            return reply(`🗑️ *UNPAIR*\n\nUsage : *${botPrefix}unpair <numéro>*\nExemple : *${botPrefix}unpair 237681158626*`);
         }
 
-        const owner = cleanNumber(ownerNumber);
-        if (targetNumber === owner) {
-            await react("❌");
-            return reply(`❌ Le propriétaire ne peut pas être retiré.`);
-        }
-
-        await react("⏳");
-
-        const senderNumber = cleanNumber(sender);
-        try {
-            const result = await delSudo(targetNumber, senderNumber);
-            const total = (await getSudoNumbers()).length;
-
-            if (result === "permanent") {
-                await react("❌");
-                return reply(`❌ Ce numéro est permanent et ne peut pas être retiré.`);
-            }
-            if (result === "not_owner") {
-                await react("❌");
-                return reply(`❌ Tu ne peux retirer que les utilisateurs que *tu* as ajoutés.`);
-            }
-            if (result === true) {
-                await react("✅");
-                return reply(`✅ *+${targetNumber}* retiré.\n\n👥 Utilisateurs autorisés : *${total}*`);
-            }
+        if (!fs.existsSync(path.join(SESSIONS_ROOT, targetNumber))) {
             await react("⚠️");
-            return reply(`⚠️ *+${targetNumber}* n'est pas dans la liste autorisée.`);
-        } catch (error) {
-            console.error("unpair error:", error);
-            await react("❌");
-            await reply(`❌ Échec : ${error.message}`);
+            return reply(`⚠️ *+${targetNumber}* n'a pas de session active.`);
         }
+
+        await react("🗑️");
+        try {
+            removeSession(targetNumber);
+            await react("✅");
+            return reply(`✅ Session de *+${targetNumber}* supprimée.\n\n👥 Total connecté : *${countSessions()}*`);
+        } catch (err) {
+            console.error("unpair error:", err.message);
+            await react("❌");
+            return reply(`❌ Échec : ${err.message}`);
+        }
+    }
+);
+
+// ════════════════════════════════════════════════════════════════════════════
+//  .users — liste paginée des utilisateurs connectés (20 par page)
+// ════════════════════════════════════════════════════════════════════════════
+gmd(
+    {
+        pattern: "users",
+        aliases: ["listusers", "paired", "sessions", "connections"],
+        react: "👥",
+        category: "owner",
+        description: "Liste paginée des utilisateurs connectés. Usage: .users [page]",
+    },
+    async (from, Guru, conText) => {
+        const { reply, react, isSuperUser, args, botPrefix } = conText;
+
+        if (!isSuperUser) {
+            await react("❌");
+            return reply("❌ *Owner Only Command!*");
+        }
+
+        const all = listSessionNumbers();
+        const total = all.length;
+
+        if (total === 0) {
+            await react("ℹ️");
+            return reply(`👥 Aucun utilisateur connecté pour l'instant.\n\nAjoute avec *${botPrefix}pair <numéro>*`);
+        }
+
+        let page = 1;
+        const rawPage = parseInt(args && args[0], 10);
+        if (!isNaN(rawPage) && rawPage >= 1) page = rawPage;
+
+        const totalPages = Math.ceil(total / USERS_PER_PAGE);
+        if (page > totalPages) page = totalPages;
+
+        const start = (page - 1) * USERS_PER_PAGE;
+        const slice = all.slice(start, start + USERS_PER_PAGE);
+
+        let msg = `👥 *UTILISATEURS CONNECTÉS*\n`;
+        msg += `▢ Total : *${total}*\n`;
+        msg += `▢ Page : *${page}/${totalPages}*\n\n`;
+
+        slice.forEach((num, i) => {
+            msg += `${start + i + 1}. +${num}\n`;
+        });
+
+        msg += `\n_Page suivante : ${botPrefix}users ${page + 1}_`;
+
+        await react("✅");
+        return reply(msg);
+    }
+);
+
+// ════════════════════════════════════════════════════════════════════════════
+//  .usercount — nombre total d'utilisateurs connectés
+// ════════════════════════════════════════════════════════════════════════════
+gmd(
+    {
+        pattern: "usercount",
+        aliases: ["countusers", "totalusers"],
+        react: "📊",
+        category: "owner",
+        description: "Nombre total d'utilisateurs connectés au bot.",
+    },
+    async (from, Guru, conText) => {
+        const { reply, react, isSuperUser } = conText;
+
+        if (!isSuperUser) {
+            await react("❌");
+            return reply("❌ *Owner Only Command!*");
+        }
+
+        const total = countSessions();
+        await react("✅");
+        return reply(`📊 *${total}* utilisateur${total > 1 ? "s" : ""} connecté${total > 1 ? "s" : ""} au bot.`);
     }
 );
