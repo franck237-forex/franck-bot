@@ -1,5 +1,6 @@
 'use strict';
-require('dotenv').config();
+const path = require('path');
+require('dotenv').config({ path: path.join(__dirname, '..', '..', '.env') });
 
 // ── Helper: env bool with explicit default ─────────────────────
 const bool = (key, def = true) => {
