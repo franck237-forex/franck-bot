@@ -20,39 +20,12 @@ gmd(
         description: "Show the bot command menu",
     },
     async (from, Guru, conText) => {
-        const { react, mek } = conText;
+        const { react } = conText;
         await react("📋");
         const text = await buildThemedMenu(conText, Guru);
         const sentMsg = await sendMenuMsg(Guru, from, text, conText);
         setMenuState(from, sentMsg?.key?.id || null);
         await react("✅");
-
-        // ── Live clock below the menu — ticks every second for 60s ──────────
-        const tz = process.env.TIME_ZONE || 'Africa/Nairobi';
-        const buildClock = () => {
-            const t     = moment().tz(tz);
-            const time  = t.format('hh:mm:ss A');
-            const date  = t.format('ddd, DD MMM YYYY');
-            const total = Math.floor((Date.now() - (global._botStartTime || Date.now())) / 1000);
-            const d     = Math.floor(total / 86400);
-            const h     = Math.floor((total % 86400) / 3600);
-            const m     = Math.floor((total % 3600) / 60);
-            const s     = total % 60;
-            const alive = [d && `${d}d`, h && `${h}h`, m && `${m}m`, `${s}s`].filter(Boolean).join(' : ');
-            return `🕐 *${time}*\n📅 ${date}\n⏱️ Alive: *${alive}*`;
-        };
-
-        try {
-            const clockMsg = await Guru.sendMessage(from, { text: buildClock() }, { quoted: mek });
-            let ticks = 0;
-            const timer = setInterval(async () => {
-                ticks++;
-                try {
-                    await Guru.sendMessage(from, { text: buildClock(), edit: clockMsg.key });
-                } catch (_) {}
-                if (ticks >= 60) clearInterval(timer);
-            }, 1000);
-        } catch (_) {}
     }
 );
 
@@ -94,40 +67,16 @@ gmd(
         await react("🏓");
         const ping = Date.now() - start;
 
-        const buildMsg = () => {
-            const alive = getAliveCount();
-            return `⚡ ──「 🏓 *PING* 」──
+        const alive = getAliveCount();
+        await Guru.sendMessage(from, {
+            text:
+`⚡ ──「 🏓 *PING* 」──
 ▢ 🟢 Status  : ✅ Online
 ▢ 📶 Ping    : *${ping}ms*
 ▢ ⏱️ Alive   : *${alive}*
 ▢ 📌 Prefix  : *${botPrefix || "."}*
-└──✦ _${botName || "franck-bot"} ┃ ᴹᴰ_ ✦──`;
-        };
-
-        // Send the first message
-        const sent = await Guru.sendMessage(from, { text: buildMsg() }, { quoted: mek });
-
-        // Edit it every second for 30 ticks so user sees it count live
-        let ticks = 0;
-        const timer = setInterval(async () => {
-            ticks++;
-            try {
-                await Guru.sendMessage(from, {
-                    text: buildMsg(),
-                    edit: sent.key,
-                });
-            } catch (_) {}
-            if (ticks >= 30) {
-                clearInterval(timer);
-                // Final edit — remove the "counting live" footer
-                try {
-                    await Guru.sendMessage(from, {
-                        text: buildMsg().replace(`_${botName || "franck-bot"} ┃ ᴹᴰ_ ✦──`, `*${botName || "franck-bot"} ┃ ᴹᴰ* ✦──`),
-                        edit: sent.key,
-                    });
-                } catch (_) {}
-            }
-        }, 1000);
+└──✦ _${botName || "franck-bot"} ┃ ᴹᴰ_ ✦──`
+        }, { quoted: mek });
     }
 );
 
@@ -145,46 +94,27 @@ gmd(
         const { react, botName, timeZone, mek } = conText;
         await react("⏱️");
 
-        const tz = timeZone || process.env.TIME_ZONE || "Africa/Nairobi";
+        const tz = timeZone || process.env.TIME_ZONE || "Africa/Douala";
         const bn = botName || "franck-bot";
 
-        const buildMsg = () => {
-            const t     = moment().tz(tz);
-            const time  = t.format("hh:mm:ss A");
-            const date  = t.format("ddd, DD MMM YYYY");
-            const total = Math.floor((Date.now() - (global._botStartTime || Date.now())) / 1000);
-            const d     = Math.floor(total / 86400);
-            const h     = Math.floor((total % 86400) / 3600);
-            const m     = Math.floor((total % 3600) / 60);
-            const s     = total % 60;
-            const parts = [d && `${d}d`, h && `${h}h`, m && `${m}m`, `${s}s`].filter(Boolean);
-            return (
+        const t     = moment().tz(tz);
+        const time  = t.format("hh:mm:ss A");
+        const date  = t.format("ddd, DD MMM YYYY");
+        const total = Math.floor((Date.now() - (global._botStartTime || Date.now())) / 1000);
+        const d     = Math.floor(total / 86400);
+        const h     = Math.floor((total % 86400) / 3600);
+        const m     = Math.floor((total % 3600) / 60);
+        const s     = total % 60;
+        const parts = [d && `${d}d`, h && `${h}h`, m && `${m}m`, `${s}s`].filter(Boolean);
+
+        await Guru.sendMessage(from, {
+            text:
 `⚡ ──「 ⏱️ *UPTIME* 」──
 ▢ ⏱️ Alive   : *${parts.join(' : ')}*
 ▢ 🕐 Time    : ${time}
 ▢ 📅 Date    : ${date}
 └──✦ _${bn} ┃ ᴹᴰ_ ✦──`
-            );
-        };
-
-        const sent = await Guru.sendMessage(from, { text: buildMsg() }, { quoted: mek });
-
-        let ticks = 0;
-        const timer = setInterval(async () => {
-            ticks++;
-            try {
-                await Guru.sendMessage(from, { text: buildMsg(), edit: sent.key });
-            } catch (_) {}
-            if (ticks >= 30) {
-                clearInterval(timer);
-                try {
-                    await Guru.sendMessage(from, {
-                        text: buildMsg().replace(`_${bn} ┃ ᴹᴰ_ ✦──`, `*${bn} ┃ ᴹᴰ* ✦──`),
-                        edit: sent.key,
-                    });
-                } catch (_) {}
-            }
-        }, 1000);
+        }, { quoted: mek });
         await react("✅");
     }
 );
@@ -212,12 +142,12 @@ gmd(
 
         await reply(
 `⚡ ──「 🤖 *BOT INFO* 」──
-▢ 🏷️ Version  : *v${botVersion || "5.0.0"}*
+▢ 🏷️ Version  : *v${botVersion || "1.0.0"}*
 ▢ 📌 Prefix   : *${botPrefix || "."}*
 ▢ 🌐 Mode     : *${(botMode || "public").toUpperCase()}*
 ▢ 📚 Commands : *${totalCmds}*
 ▢ ⏱️ Uptime   : *${h}h ${m}m*
-▢ 👑 Owner    : *${ownerName || "Koyoteh"}*
+▢ 👑 Owner    : *${ownerName || "Franck"}*
 ▢ 📦 Library  : Baileys
 └──✦ _${botName || "franck-bot"} ┃ ᴹᴰ_ ✦──`
         );

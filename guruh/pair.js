@@ -98,37 +98,24 @@ gmd(
                 syncFullHistory: false,
                 shouldSyncHistoryMessage: () => false,
                 markOnlineOnConnect: false,
-                connectTimeoutMs: 60000,
             });
 
             sock.ev.process(async (events) => {
                 if (events["creds.update"]) await saveCreds();
             });
 
-            // ── Attendre l'ouverture puis demander le code (avec retry) ──────
-            const code = await new Promise((resolve, reject) => {
-                let done = false;
-                const timer = setTimeout(() => {
-                    if (!done) { done = true; reject(new Error("Délai dépassé pendant la demande du code.")); }
-                }, 60000);
+            // ── Demander le code (retry/backoff — PAS besoin d'attendre "open") ─
+            let code = null;
+            for (let attempt = 0; attempt < 6 && !code; attempt++) {
+                await sleep(3000 + attempt * 3000);
+                try {
+                    code = await sock.requestPairingCode(number);
+                } catch (_) {}
+            }
 
-                sock.ev.on("connection.update", async ({ connection }) => {
-                    if (connection !== "open" || done) return;
-                    done = true;
-                    clearTimeout(timer);
-                    try {
-                        let c = null;
-                        for (let i = 0; i < 5 && !c; i++) {
-                            await sleep(3000);
-                            try { c = await sock.requestPairingCode(number); } catch (_) {}
-                        }
-                        if (c) resolve(c);
-                        else reject(new Error("Impossible d'obtenir un code. Vérifie que le numéro est bien sur WhatsApp."));
-                    } catch (e) {
-                        reject(e);
-                    }
-                });
-            });
+            if (!code) {
+                throw new Error("Impossible d'obtenir un code. Vérifie que le numéro est bien sur WhatsApp, puis réessaie.");
+            }
 
             const pretty = formatCode(code);
             await react("✅");
@@ -142,7 +129,7 @@ gmd(
                 `⏳ _Le code expire vite. La session sera enregistrée dans *sessions/${number}* dès la connexion._`
             );
 
-            // ── Attendre le couplage effectif (ou timeout) puis persister ────
+            // ── Persister la session une fois couplée ─────────────────────────
             const persistSession = () => {
                 try {
                     fs.mkdirSync(sessionsRoot, { recursive: true });
@@ -154,30 +141,34 @@ gmd(
                 reply(`✅ *Session créée !*\n\n📱 +${number} est maintenant couplé.\nDossier : *sessions/${number}*`).catch(() => {});
             };
 
-            // Déjà couplé entre-temps ?
-            if (state.creds.registered) {
-                persistSession();
-            } else {
-                await new Promise((resolve) => {
-                    let settled = false;
-                    const finish = () => { if (!settled) { settled = true; resolve(); } };
-                    const timer = setTimeout(() => {
-                        try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch (_) {}
-                        reply(`⏱️ *Code expiré* pour +${number} — la session temporaire a été supprimée. Relance *${botPrefix}pair ${number}* si besoin.`).catch(() => {});
+            await new Promise((resolve) => {
+                let settled = false;
+                const finish = () => { if (!settled) { settled = true; resolve(); } };
+
+                const onCredsUpdate = (creds) => {
+                    if (creds && creds.registered) {
+                        clearTimeout(timer);
+                        persistSession();
                         finish();
-                    }, 3 * 60 * 1000);
+                    }
+                };
 
-                    sock.ev.on("creds.update", () => {
-                        if (state.creds.registered) {
-                            clearTimeout(timer);
-                            persistSession();
-                            finish();
-                        }
-                    });
-                });
-            }
+                const timer = setTimeout(() => {
+                    try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch (_) {}
+                    reply(`⏱️ *Code expiré* pour +${number} — la session temporaire a été supprimée. Relance *${botPrefix}pair ${number}* si besoin.`).catch(() => {});
+                    finish();
+                }, 3 * 60 * 1000);
 
-            // Fermer le socket de couplage proprement
+                sock.ev.on("creds.update", onCredsUpdate);
+
+                // Déjà couplé entre-temps ?
+                if (state.creds.registered) {
+                    clearTimeout(timer);
+                    persistSession();
+                    finish();
+                }
+            });
+
             try { sock.end(undefined); } catch (_) {}
 
         } catch (err) {
