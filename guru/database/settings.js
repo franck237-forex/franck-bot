@@ -31,9 +31,9 @@ const SettingsDB = DATABASE.define(
 
 const DEFAULT_SETTINGS = {
     PREFIX: ".",
-    OWNER_NAME: "Franck",
-    OWNER_NUMBER: "237681158626",
-    BOT_NAME: "franck-bot",
+    OWNER_NAME: config.OWNER_NAME || "Franck",
+    OWNER_NUMBER: config.OWNER_NUMBER || "237681158626",
+    BOT_NAME: config.BOT_NAME || "franck-bot",
     FOOTER: "Powered by franck-bot",
     CAPTION: "⚡ franck-bot | Ultra Fast | Ultra Secure",
     BOT_PIC: "",
