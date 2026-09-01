@@ -10,6 +10,13 @@
 //
 //  Scalabilité : les sessions sont des dossiers dans sessions/ (un par
 //  numéro), AUCUNE limite. Gère 300+ utilisateurs sans problème.
+//
+//  ⚠️  CORRECTIF IMPORTANT (couplage) :
+//  - La session est écrite DIRECTEMENT dans sessions/<numéro>/ (aucune copie
+//    ni suppression pendant que baileys écrit encore → plus de session
+//    corrompue).
+//  - Après l'enregistrement, on attend la fin du handshake ("open") + une
+//    dernière sauvegarde des credentials AVANT de fermer le socket.
 // ════════════════════════════════════════════════════════════════════════════
 
 "use strict";
@@ -30,6 +37,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const SESSIONS_ROOT = path.join(process.cwd(), "sessions");
 const USERS_PER_PAGE = 20;
+const PAIR_TIMEOUT_MS = 3 * 60 * 1000; // 3 min pour saisir le code
 
 // ─── Numéro : nettoyage + validation ─────────────────────────────────────────
 function cleanNumber(input) {
@@ -43,7 +51,27 @@ function formatCode(code) {
     return String(code).replace(/(.{4})/g, "$1-").trim().replace(/-$/, "");
 }
 
-// ─── Sessions : liste / compte / suppression (source de vérité = dossiers) ──
+// ─── Sessions : source de vérité = dossiers + creds.json ─────────────────────
+function sessionDir(number) {
+    return path.join(SESSIONS_ROOT, number);
+}
+
+function readCreds(number) {
+    try {
+        const p = path.join(sessionDir(number), "creds.json");
+        if (!fs.existsSync(p)) return null;
+        return JSON.parse(fs.readFileSync(p, "utf8"));
+    } catch (_) {
+        return null;
+    }
+}
+
+// Une session est "valide" seulement si elle est réellement enregistrée.
+function isRegisteredSession(number) {
+    const creds = readCreds(number);
+    return !!(creds && creds.registered && creds.me);
+}
+
 function listSessionNumbers() {
     try {
         if (!fs.existsSync(SESSIONS_ROOT)) return [];
@@ -56,12 +84,12 @@ function listSessionNumbers() {
     }
 }
 
-function countSessions() {
-    return listSessionNumbers().length;
+function countRegisteredSessions() {
+    return listSessionNumbers().filter(isRegisteredSession).length;
 }
 
 function removeSession(number) {
-    const dir = path.join(SESSIONS_ROOT, number);
+    const dir = sessionDir(number);
     if (!fs.existsSync(dir)) return false;
     fs.rmSync(dir, { recursive: true, force: true });
     return true;
@@ -103,6 +131,43 @@ async function resolveTarget(conText, Guru) {
 // ─── Anti-concurrence : un seul couplage en cours par numéro ────────────────
 const inProgress = new Set();
 
+// Attendre que la session soit enregistrée (creds.registered + me).
+function waitForRegistration(sock, state, timeoutMs) {
+    return new Promise((resolve) => {
+        if (state.creds.registered && state.creds.me) return resolve(true);
+        let done = false;
+        const timer = setTimeout(() => {
+            if (!done) { done = true; sock.ev.off("creds.update", onUpdate); resolve(false); }
+        }, timeoutMs);
+        const onUpdate = (creds) => {
+            if (!done && creds && creds.registered && creds.me) {
+                done = true;
+                clearTimeout(timer);
+                resolve(true);
+            }
+        };
+        sock.ev.on("creds.update", onUpdate);
+    });
+}
+
+// Attendre que la connexion soit pleinement ouverte (ou timeout).
+function waitForOpen(sock, timeoutMs) {
+    return new Promise((resolve) => {
+        let done = false;
+        const timer = setTimeout(() => {
+            if (!done) { done = true; sock.ev.off("connection.update", onConn); resolve(); }
+        }, timeoutMs);
+        const onConn = (update) => {
+            if (!done && update.connection === "open") {
+                done = true;
+                clearTimeout(timer);
+                resolve();
+            }
+        };
+        sock.ev.on("connection.update", onConn);
+    });
+}
+
 // ════════════════════════════════════════════════════════════════════════════
 //  .pair — génère un code de couplage pour connecter le bot à un numéro
 // ════════════════════════════════════════════════════════════════════════════
@@ -140,7 +205,7 @@ gmd(
             return reply(`⏳ Un couplage pour *+${targetNumber}* est déjà en cours…`);
         }
 
-        if (fs.existsSync(path.join(SESSIONS_ROOT, targetNumber))) {
+        if (isRegisteredSession(targetNumber)) {
             await react("✅");
             return reply(`✅ *+${targetNumber}* est déjà connecté au bot.\n\nRetire-le avec *${botPrefix}unpair ${targetNumber}* si besoin.`);
         }
@@ -148,15 +213,17 @@ gmd(
         inProgress.add(targetNumber);
         await react("🔑");
 
-        const finalDir = path.join(SESSIONS_ROOT, targetNumber);
-        const tempDir  = path.join(SESSIONS_ROOT, `.pair-${targetNumber}-${Date.now()}`);
+        const finalDir = sessionDir(targetNumber);
         let sock = null;
 
         try {
-            fs.mkdirSync(tempDir, { recursive: true });
+            // Départ propre : supprime tout état partiel d'une tentative précédente
+            if (fs.existsSync(finalDir)) fs.rmSync(finalDir, { recursive: true, force: true });
+            fs.mkdirSync(finalDir, { recursive: true });
 
             const { version } = await fetchLatestWaWebVersion().catch(() => ({ version: [2, 3000, 1015901307] }));
-            const { state, saveCreds } = await useMultiFileAuthState(tempDir);
+            // ⚠️ Écriture DIRECTE dans sessions/<numéro> — pas de copie/renommage.
+            const { state, saveCreds } = await useMultiFileAuthState(finalDir);
 
             sock = makeWASocket({
                 version,
@@ -185,7 +252,9 @@ gmd(
                 await sleep(3000 + attempt * 3000);
                 try {
                     code = await sock.requestPairingCode(targetNumber);
-                } catch (_) {}
+                } catch (e) {
+                    console.log(`[pair] essai ${attempt + 1}/6 : ${e.message || e}`);
+                }
             }
 
             if (!code) {
@@ -193,6 +262,7 @@ gmd(
             }
 
             const pretty = formatCode(code);
+            console.log(`[pair] code généré pour +${targetNumber} : ${pretty}`);
             await react("✅");
             await reply(
                 `🔑 *CODE DE COUPLAGE*\n\n` +
@@ -201,60 +271,55 @@ gmd(
                 `1. Ouvre WhatsApp sur le téléphone cible\n` +
                 `2. Réglages → Appareils connectés → Connecter un appareil\n` +
                 `3. Saisis le code ci-dessus\n\n` +
-                `⏳ _Le code expire vite. La session sera enregistrée dans sessions/${targetNumber} dès la connexion._`
+                `⏳ _Valable ~2-3 minutes. La session sera enregistrée dans sessions/${targetNumber} dès la connexion._`
             );
 
-            // ── Persister la session une fois couplée ─────────────────────────
-            // IMPORTANT : fermer D'ABORD le socket, puis copier (pas renommer),
-            // puis supprimer — sinon course d'écriture → ENOENT → crash du bot.
-            const persistSession = async () => {
+            // ── Attendre l'enregistrement (le téléphone saisit le code) ────────
+            const registered = await waitForRegistration(sock, state, PAIR_TIMEOUT_MS);
+
+            if (!registered) {
+                // Timeout : le code n'a pas été saisi → nettoyer l'état partiel
+                console.log(`[pair] timeout — code non saisi pour +${targetNumber}`);
                 try { sock.end(undefined); } catch (_) {}
-                await sleep(500);
-                try {
-                    fs.mkdirSync(SESSIONS_ROOT, { recursive: true });
-                    if (fs.existsSync(finalDir)) fs.rmSync(finalDir, { recursive: true, force: true });
-                    fs.cpSync(tempDir, finalDir, { recursive: true });
-                    fs.rmSync(tempDir, { recursive: true, force: true });
-                } catch (e) {
-                    try { fs.renameSync(tempDir, finalDir); } catch (_) {}
-                }
-                try { reply(`✅ *Session créée !*\n\n📱 +${targetNumber} est maintenant connecté au bot.\n👥 Total connecté : *${countSessions()}*`); } catch (_) {}
-            };
+                removeSession(targetNumber);
+                await react("⏱️");
+                return reply(`⏱️ *Code expiré* pour +${targetNumber}.\n\nLa session partielle a été supprimée. Relance *${botPrefix}pair ${targetNumber}* si besoin.`);
+            }
 
-            await new Promise((resolve) => {
-                let settled = false;
-                const finish = () => { if (!settled) { settled = true; resolve(); } };
+            console.log(`[pair] +${targetNumber} enregistré — finalisation…`);
 
-                const onCredsUpdate = (creds) => {
-                    if (settled) return;
-                    if (creds && creds.registered) {
-                        clearTimeout(timer);
-                        persistSession().finally(finish);
-                    }
-                };
-
-                const timer = setTimeout(() => {
-                    try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch (_) {}
-                    try { reply(`⏱️ *Code expiré* pour +${targetNumber} — la session temporaire a été supprimée. Relance *${botPrefix}pair ${targetNumber}* si besoin.`); } catch (_) {}
-                    finish();
-                }, 3 * 60 * 1000);
-
-                sock.ev.on("creds.update", onCredsUpdate);
-
-                // Déjà couplé entre-temps ?
-                if (state.creds.registered) {
-                    clearTimeout(timer);
-                    persistSession().finally(finish);
-                }
-            });
-
+            // ── Finaliser proprement AVANT de fermer le socket ────────────────
+            // 1) attendre que la connexion soit "open" (handshake post-enregistrement)
+            await waitForOpen(sock, 15000);
+            // 2) petite marge pour les écritures de pré-clés / sync
+            await sleep(2000);
+            // 3) forcer une dernière sauvegarde des credentials à jour
+            try { await saveCreds(); } catch (_) {}
+            // 4) fermer le socket proprement
             try { sock.end(undefined); } catch (_) {}
+
+            // ── Vérifier que la session est bien complète ─────────────────────
+            if (isRegisteredSession(targetNumber)) {
+                await react("✅");
+                return reply(
+                    `✅ *Session créée !*\n\n` +
+                    `📱 +${targetNumber} est maintenant connecté au bot.\n` +
+                    `👥 Total connecté : *${countRegisteredSessions()}*\n\n` +
+                    `_Le bot de ce numéro sera lancé par le gestionnaire pair-run.js._`
+                );
+            }
+
+            // Session incomplète malgré l'enregistrement → ne pas la garder
+            console.warn(`[pair] session incomplète pour +${targetNumber} — suppression`);
+            removeSession(targetNumber);
+            await react("❌");
+            return reply(`❌ Session incomplète pour +${targetNumber}. Réessaie *${botPrefix}pair ${targetNumber}*.`);
 
         } catch (err) {
             console.error("[pair] error:", err.message);
             await react("❌");
             await reply(`❌ Échec du couplage : ${err.message}`);
-            try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch (_) {}
+            try { fs.rmSync(finalDir, { recursive: true, force: true }); } catch (_) {}
             try { sock?.end(undefined); } catch (_) {}
         } finally {
             inProgress.delete(targetNumber);
@@ -288,7 +353,7 @@ gmd(
             return reply(`🗑️ *UNPAIR*\n\nUsage : *${botPrefix}unpair <numéro>*\nExemple : *${botPrefix}unpair 237681158626*`);
         }
 
-        if (!fs.existsSync(path.join(SESSIONS_ROOT, targetNumber))) {
+        if (!fs.existsSync(sessionDir(targetNumber))) {
             await react("⚠️");
             return reply(`⚠️ *+${targetNumber}* n'a pas de session active.`);
         }
@@ -297,7 +362,7 @@ gmd(
         try {
             removeSession(targetNumber);
             await react("✅");
-            return reply(`✅ Session de *+${targetNumber}* supprimée.\n\n👥 Total connecté : *${countSessions()}*`);
+            return reply(`✅ Session de *+${targetNumber}* supprimée.\n\n👥 Total connecté : *${countRegisteredSessions()}*`);
         } catch (err) {
             console.error("unpair error:", err.message);
             await react("❌");
@@ -325,7 +390,7 @@ gmd(
             return reply("❌ *Owner Only Command!*");
         }
 
-        const all = listSessionNumbers();
+        const all = listSessionNumbers().filter(isRegisteredSession);
         const total = all.length;
 
         if (total === 0) {
@@ -377,7 +442,7 @@ gmd(
             return reply("❌ *Owner Only Command!*");
         }
 
-        const total = countSessions();
+        const total = countRegisteredSessions();
         await react("✅");
         return reply(`📊 *${total}* utilisateur${total > 1 ? "s" : ""} connecté${total > 1 ? "s" : ""} au bot.`);
     }
