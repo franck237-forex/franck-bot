@@ -146,7 +146,7 @@ gmd(
                 } catch (e) {
                     try { fs.renameSync(tempDir, finalDir); } catch (_) {}
                 }
-                await reply(`✅ *Session créée !*\n\n📱 +${number} est maintenant couplé.\nDossier : *sessions/${number}*`).catch(() => {});
+                try { reply(`✅ *Session créée !*\n\n📱 +${number} est maintenant couplé.\nDossier : *sessions/${number}*`); } catch (_) {}
             };
 
             await new Promise((resolve) => {
@@ -163,7 +163,7 @@ gmd(
 
                 const timer = setTimeout(() => {
                     try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch (_) {}
-                    reply(`⏱️ *Code expiré* pour +${number} — la session temporaire a été supprimée. Relance *${botPrefix}pair ${number}* si besoin.`).catch(() => {});
+                    try { reply(`⏱️ *Code expiré* pour +${number} — la session temporaire a été supprimée. Relance *${botPrefix}pair ${number}* si besoin.`); } catch (_) {}
                     finish();
                 }, 3 * 60 * 1000);
 
