@@ -225,9 +225,25 @@ function sleep(ms) {
 }
 
 async function requestPairingCode(socket, attempts = 6) {
-    const phoneNumber = (config.OWNER_NUMBER || "").replace(/[^0-9]/g, "");
+    // 1) Numéro depuis .env (config.OWNER_NUMBER)
+    // 2) Sinon, invite interactive dans le terminal (mode connexion)
+    let phoneNumber = (config.OWNER_NUMBER || "").replace(/[^0-9]/g, "");
     if (!phoneNumber) {
+        const readline = require("readline");
+        if (process.stdin.isTTY) {
+            const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+            phoneNumber = await new Promise((resolve) => {
+                rl.question(
+                    "\n📱 Numéro WhatsApp à coupler (format international, sans + ni espaces)\n   Exemple : 237681158626\n\n   → ",
+                    (ans) => { rl.close(); resolve((ans || "").replace(/[^0-9]/g, "")); },
+                );
+            });
+        }
+    }
+
+    if (!phoneNumber || phoneNumber.length < 7) {
         console.log("⚠️ OWNER_NUMBER non défini — impossible de générer le code de couplage.");
+        console.log("   ➜ Mets OWNER_NUMBER dans .env, ou lance : npm run pair <numero>");
         return;
     }
 

@@ -11,6 +11,7 @@
   "scripts": {
     "start": "node --max-old-space-size=512 index.js",
     "dev": "node --max-old-space-size=512 index.js",
+    "pair": "node pair.js",
     "heroku-prebuild": "npm install --legacy-peer-deps --no-audit --no-fund --no-package-lock",
     "replit-install": "PYTHONPATH=$(python3 -c 'import setuptools; import os; print(os.path.dirname(os.path.dirname(setuptools.__file__)))' 2>/dev/null || echo '') npm install --legacy-peer-deps --no-audit --no-fund"
   },
