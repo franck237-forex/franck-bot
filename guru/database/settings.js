@@ -83,6 +83,9 @@ const DEFAULT_SETTINGS = {
     GROUP_JOIN_ACTION: "join",
     TAG_PROTECT: "false",
     GLOBAL_SPAM_FILTER: "false",
+    ANTIFLOOD: "false",      // anti-flood guard (per-group message rate limit)
+    FLOOD_COUNT: "7",        // max messages per 10s before action
+    FLOOD_ACTION: "warn",    // warn | kick | remove
     BOT_PREFIX: ".",
     BOT_BIO: "Powered by franck-bot 🚀",
     BOT_VERSION: packageJson.version || "5.0.0",

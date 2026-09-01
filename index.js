@@ -36,6 +36,7 @@ const {
 
 const { startCleanup, SQLiteStore }      = require("./guru/database/messageStore");
 const { setupCommandHandler }            = require("./guru/messageHandler");
+const { setupAntiFlood }                 = require("./guru/antiFlood");
 const {
     setupAutoReact, setupAntiDelete, setupAutoBio,
     setupAntiCall, setupPresence, setupChatBotAndAntiLink,
@@ -175,6 +176,7 @@ async function startGuru() {
         GuruSocket            = makeWASocket(socketConfig);
         global._botSocket     = GuruSocket;
         store.bind(GuruSocket.ev);
+        applySendThrottle(GuruSocket); // évite d'envoyer trop vite (anti-ban WhatsApp)
 
         // Persist credentials on update
         GuruSocket.ev.process(async (events) => {
@@ -196,6 +198,7 @@ async function startGuru() {
         setupAntiEdit(GuruSocket);
         setupStatusHandlers(GuruSocket);
         setupGroupEventsListeners(GuruSocket);
+        setupAntiFlood(GuruSocket);
 
         // Load plugins & commands
         loadPlugins(PLUGINS_DIR);
@@ -222,6 +225,21 @@ async function startGuru() {
 
 function sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// ─── Anti-ban WhatsApp : espacement minimal entre deux envois ──────────────
+// Évite au bot d'envoyer des messages trop rapidement (risque de bannissement).
+function applySendThrottle(socket) {
+    const MIN_GAP_MS = 300;
+    let lastSend = 0;
+    const original = socket.sendMessage.bind(socket);
+    socket.sendMessage = async (...args) => {
+        const now = Date.now();
+        const wait = lastSend + MIN_GAP_MS - now;
+        if (wait > 0) await sleep(wait);
+        lastSend = Date.now();
+        return original(...args);
+    };
 }
 
 async function requestPairingCode(socket, attempts = 6) {
@@ -254,13 +272,13 @@ async function requestPairingCode(socket, attempts = 6) {
             const code = await socket.requestPairingCode(phoneNumber);
             if (code) {
                 const pretty = String(code).replace(/(.{4})/g, "$1-").trim().replace(/-$/, "");
-                console.log("\\n" + "═".repeat(52));
+                console.log("\n" + "═".repeat(52));
                 console.log("🔑 CODE DE COUPLAGE : " + pretty);
                 console.log("═".repeat(52));
                 console.log("1. Ouvre WhatsApp sur ton téléphone");
                 console.log("2. Réglages → Appareils connectés → Connecter un appareil");
                 console.log("3. Saisis le code ci-dessus");
-                console.log("═".repeat(52) + "\\n");
+                console.log("═".repeat(52) + "\n");
                 return;
             }
         } catch (e) {

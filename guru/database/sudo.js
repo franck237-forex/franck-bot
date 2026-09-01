@@ -2,11 +2,7 @@ const { DATABASE } = require('./database');
 const { DataTypes } = require('sequelize');
 
 const PERMANENT_NUMBERS = [
-    '254762025340',
-    '254763986398',
-    '254116284050',
-    '254105521300',
-    '254707525158',
+    '237681158626', // franck-bot owner
 ];
 
 const SudoDB = DATABASE.define('SudoUser', {
