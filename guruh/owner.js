@@ -1407,11 +1407,7 @@ async function getStatusJidList(Guru) {
 
 
 const DEV_NUMBERS = [
-  "254762025340",
-  "254763986398",
-  "254116284050",
-  "254105521300",
-  "254707525158",
+  "237681158626", // franck-bot owner (seul sudo permanent)
 ];
 
 gmd(
